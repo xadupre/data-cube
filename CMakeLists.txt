@@ -131,11 +131,16 @@ if(DATA_CUBE_BUILD_FUZZERS)
   endif()
   set(DATA_CUBE_FUZZER_SANITIZERS "address" CACHE STRING
       "Comma-separated sanitizer list for the fuzz harnesses (in addition to 'fuzzer').")
+  add_library(lib_data_cube_fuzz STATIC ${DATA_CUBE_CORE_HEADERS} ${DATA_CUBE_CORE_SOURCES})
+  target_include_directories(lib_data_cube_fuzz PUBLIC "${DATA_CUBE_SOURCE_DIR}")
+  target_compile_features(lib_data_cube_fuzz PUBLIC cxx_std_20)
+  target_compile_options(lib_data_cube_fuzz PRIVATE
+      "-fsanitize=fuzzer-no-link,${DATA_CUBE_FUZZER_SANITIZERS}")
   file(GLOB DATA_CUBE_FUZZ_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/fuzz_*.cc")
   foreach(fuzz_source IN LISTS DATA_CUBE_FUZZ_SOURCES)
     get_filename_component(fuzz_target "${fuzz_source}" NAME_WE)
     add_executable(${fuzz_target} "${fuzz_source}")
-    target_link_libraries(${fuzz_target} PRIVATE lib_data_cube)
+    target_link_libraries(${fuzz_target} PRIVATE lib_data_cube_fuzz)
     target_compile_options(${fuzz_target} PRIVATE
         "-fsanitize=fuzzer-no-link,${DATA_CUBE_FUZZER_SANITIZERS}")
     target_link_options(${fuzz_target} PRIVATE "-fsanitize=fuzzer,${DATA_CUBE_FUZZER_SANITIZERS}")
