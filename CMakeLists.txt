@@ -170,8 +170,6 @@ if(DATA_CUBE_BUILD_TESTS)
       "${CMAKE_CURRENT_SOURCE_DIR}/unittests/cc/test_*.cc")
   add_executable(test_data_cube ${DATA_CUBE_TEST_SOURCES})
   target_link_libraries(test_data_cube PRIVATE lib_data_cube GTest::gtest_main)
-  # GTest's exception auto-detection is unreliable with AppleClang on macOS.
-  target_compile_definitions(test_data_cube PRIVATE GTEST_HAS_EXCEPTIONS=1)
   target_compile_definitions(test_data_cube PRIVATE
       DATA_CUBE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/unittests/data")
   gtest_discover_tests(test_data_cube DISCOVERY_TIMEOUT 120 DISCOVERY_MODE PRE_TEST)

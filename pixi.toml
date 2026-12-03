@@ -14,10 +14,15 @@ numpy = ">=2.0"
 pandas = ">=2.2"
 cmake = ">=3.26"
 ninja = "*"
-cxx-compiler = "*"
 nanobind = ">=2.4"
 setuptools = "*"
 pip = "*"
+
+[target.linux-64.dependencies]
+cxx-compiler = "*"
+
+[target.win-64.dependencies]
+cxx-compiler = "*"
 
 [activation.env]
 PYTHONPATH = "$PIXI_PROJECT_ROOT"
@@ -25,6 +30,9 @@ PYTHONPATH = "$PIXI_PROJECT_ROOT"
 [tasks]
 build = "python setup.py build_ext --inplace --cpp-tests"
 test = "python -m pytest --durations=10 unittests/python"
+
+[target.osx-arm64.tasks]
+build = { cmd = "python setup.py build_ext --inplace --cpp-tests", env = { MACOSX_DEPLOYMENT_TARGET = "13.3" } }
 
 [feature.dev.dependencies]
 black = "*"

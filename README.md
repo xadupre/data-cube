@@ -69,6 +69,8 @@ pixi run -e dev build
 pixi run -e dev test
 ```
 
+On macOS, Pixi uses the system Apple Clang and requires Xcode Command Line Tools.
+
 ## Organisation
 
 - `data_cube/cube_core`: C++ library (columns, tables, CSV reader, frames, `DataCube`),

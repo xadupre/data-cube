@@ -49,7 +49,8 @@ else()
   endforeach()
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     _data_cube_add_compile_flag(-fcf-protection=full)
-  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+  elseif(NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+    # On macOS, use the platform's default branch protection.
     _data_cube_add_compile_flag(-mbranch-protection=standard)
   endif()
   # _FORTIFY_SOURCE requires optimizations.
