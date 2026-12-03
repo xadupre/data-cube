@@ -7,8 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### New Features
 
-- `DataCube`, a C++ port of `CubeLogs` (`yobx/helpers/cube_helper.py` in
-  [yet-another-onnx-builder](https://github.com/xadupre/yet-another-onnx-builder)):
+- `DataCube`, implemented in C++ and exposed to Python:
   loading from dataframes, list of dictionaries, CSV and zip files, formulas,
   deduplication of recent rows, pivot views with aggregation, side-by-side
   comparison of configurations, detection of changes on the last date and Excel export.

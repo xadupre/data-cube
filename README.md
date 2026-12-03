@@ -15,10 +15,8 @@
 [![Spelling](https://github.com/xadupre/data-cube/actions/workflows/spelling.yml/badge.svg)](https://github.com/xadupre/data-cube/actions/workflows/spelling.yml)
 
 `data-cube` processes logs coming from experiments and builds pivot views.
-It is a C++ port (exposed to Python with [nanobind](https://github.com/wjakob/nanobind))
-of `CubeLogs` from
-[yet-another-onnx-builder](https://github.com/xadupre/yet-another-onnx-builder/blob/main/yobx/helpers/cube_helper.py),
-renamed into `DataCube`.
+It is implemented in C++ and exposed to Python with
+[nanobind](https://github.com/wjakob/nanobind).
 
 A cube is a small database where columns play specific roles:
 
