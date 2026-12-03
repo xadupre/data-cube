@@ -33,8 +33,8 @@ if(MSVC)
     _data_cube_add_link_flag(${flag})
   endforeach()
 else()
-  foreach(flag IN ITEMS -fstack-protector-strong -fno-delete-null-pointer-checks
-                        -fno-strict-overflow
+  foreach(flag IN ITEMS -fstack-protector-strong
+                        -fno-delete-null-pointer-checks -fno-strict-overflow
                         -fno-strict-aliasing -ftrivial-auto-var-init=zero)
     _data_cube_add_compile_flag(${flag})
   endforeach()
