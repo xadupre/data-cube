@@ -43,7 +43,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   }
 
   try {
-    DataCube cube({table}, "c0", keys, values, /*ignored=*/{}, /*recent=*/true);
+    DataCube cube({table}, "c0", keys, values, /*ignored=*/{},
+                  /*recent=*/(data[0] & 0x80) == 0);
     cube.load();
     (void)cube.describe();
     (void)cube.to_string();
