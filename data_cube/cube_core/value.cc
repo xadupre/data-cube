@@ -7,6 +7,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace data_cube {
 
@@ -275,6 +276,11 @@ bool parse_timestamp(std::string_view text, int64_t *ns) {
   const int64_t days =
       days_from_civil(year, static_cast<unsigned>(month), static_cast<unsigned>(day));
   const int64_t seconds = days * kSecondsPerDay + hour * 3600 + minute * 60 + second - offset;
+  // Nanoseconds since the epoch must fit into an int64 (years 1677 to 2262).
+  constexpr int64_t max_seconds = std::numeric_limits<int64_t>::max() / kNsPerSecond;
+  if (seconds > max_seconds || seconds < -max_seconds ||
+      (seconds == max_seconds && frac > std::numeric_limits<int64_t>::max() % kNsPerSecond))
+    return false;
   *ns = seconds * kNsPerSecond + frac;
   return true;
 }

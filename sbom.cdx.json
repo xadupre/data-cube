@@ -1,0 +1,89 @@
+{
+  "$schema": "https://cyclonedx.org/schema/bom-1.7.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "version": 1,
+  "metadata": {
+    "lifecycles": [{"phase": "build"}],
+    "component": {
+      "type": "library",
+      "name": "data-cube",
+      "description": "Pivot views over experiment logs, C++ library with Python bindings",
+      "purl": "pkg:pypi/data-cube",
+      "bom-ref": "data-cube",
+      "licenses": [{"license": {"id": "MIT"}}],
+      "externalReferences": [
+        {"type": "vcs", "url": "https://github.com/xadupre/data-cube.git"}
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "name": "nanobind",
+      "bom-ref": "nanobind",
+      "purl": "pkg:pypi/nanobind",
+      "description": "Python bindings, statically linked into the extension",
+      "scope": "required",
+      "externalReferences": [
+        {"type": "vcs", "url": "https://github.com/wjakob/nanobind.git"}
+      ],
+      "licenses": [{"license": {"id": "BSD-3-Clause"}}]
+    },
+    {
+      "type": "library",
+      "name": "numpy",
+      "bom-ref": "numpy",
+      "purl": "pkg:pypi/numpy",
+      "scope": "required",
+      "externalReferences": [
+        {"type": "vcs", "url": "https://github.com/numpy/numpy.git"}
+      ],
+      "licenses": [{"license": {"id": "BSD-3-Clause"}}]
+    },
+    {
+      "type": "library",
+      "name": "pandas",
+      "bom-ref": "pandas",
+      "purl": "pkg:pypi/pandas",
+      "scope": "required",
+      "externalReferences": [
+        {"type": "vcs", "url": "https://github.com/pandas-dev/pandas.git"}
+      ],
+      "licenses": [{"license": {"id": "BSD-3-Clause"}}]
+    },
+    {
+      "type": "library",
+      "name": "openpyxl",
+      "bom-ref": "openpyxl",
+      "purl": "pkg:pypi/openpyxl",
+      "description": "Excel export (optional)",
+      "scope": "optional",
+      "licenses": [{"license": {"id": "MIT"}}]
+    },
+    {
+      "type": "library",
+      "name": "googletest",
+      "bom-ref": "googletest",
+      "version": "1.17.0",
+      "purl": "pkg:github/google/googletest@v1.17.0",
+      "description": "C++ unit tests only, not distributed",
+      "scope": "excluded",
+      "externalReferences": [
+        {"type": "vcs", "url": "https://github.com/google/googletest.git"}
+      ],
+      "licenses": [{"license": {"id": "BSD-3-Clause"}}]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "data-cube",
+      "dependsOn": ["nanobind", "numpy", "pandas", "openpyxl", "googletest"]
+    },
+    {"ref": "nanobind"},
+    {"ref": "numpy"},
+    {"ref": "pandas"},
+    {"ref": "openpyxl"},
+    {"ref": "googletest"}
+  ]
+}

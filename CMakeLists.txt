@@ -20,6 +20,8 @@ option(DATA_CUBE_PYTHON_STABLE_ABI "Build the Python extension with CPython's st
 option(DATA_CUBE_INSTALL "Install the C++ library, headers and CMake package." ON)
 option(DATA_CUBE_WERROR "Treat compiler warnings as errors." ON)
 option(DATA_CUBE_HARDENING "Enable OpenSSF compiler hardening flags." OFF)
+option(DATA_CUBE_BUILD_FUZZERS
+    "Build the libFuzzer harnesses (fuzz/fuzz_*.cc). Requires Clang." OFF)
 
 if(MSVC)
   add_compile_options(/utf-8)
@@ -120,6 +122,27 @@ if(DATA_CUBE_BUILD_PYTHON)
 endif()
 
 # C++ unit tests.
+# libFuzzer harnesses, every fuzz/fuzz_<name>.cc defines LLVMFuzzerTestOneInput.
+# fuzz/make_seed_corpus.cc is a plain executable writing seed inputs.
+if(DATA_CUBE_BUILD_FUZZERS)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR
+      "DATA_CUBE_BUILD_FUZZERS=ON requires Clang (compiler is '${CMAKE_CXX_COMPILER_ID}').")
+  endif()
+  set(DATA_CUBE_FUZZER_SANITIZERS "address" CACHE STRING
+      "Comma-separated sanitizer list for the fuzz harnesses (in addition to 'fuzzer').")
+  file(GLOB DATA_CUBE_FUZZ_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/fuzz_*.cc")
+  foreach(fuzz_source IN LISTS DATA_CUBE_FUZZ_SOURCES)
+    get_filename_component(fuzz_target "${fuzz_source}" NAME_WE)
+    add_executable(${fuzz_target} "${fuzz_source}")
+    target_link_libraries(${fuzz_target} PRIVATE lib_data_cube)
+    target_compile_options(${fuzz_target} PRIVATE
+        "-fsanitize=fuzzer-no-link,${DATA_CUBE_FUZZER_SANITIZERS}")
+    target_link_options(${fuzz_target} PRIVATE "-fsanitize=fuzzer,${DATA_CUBE_FUZZER_SANITIZERS}")
+  endforeach()
+  add_executable(make_seed_corpus "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/make_seed_corpus.cc")
+endif()
+
 if(DATA_CUBE_BUILD_TESTS)
   enable_testing()
   if(NOT TARGET GTest::gtest_main)
