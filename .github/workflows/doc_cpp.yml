@@ -1,0 +1,39 @@
+name: Doxygen
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "47 5 * * 1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  doc_cpp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install doxygen
+        run: sudo apt-get install -y doxygen
+      - name: Generate C++ documentation
+        working-directory: docs
+        run: |
+          mkdir -p ../dist/doxygen
+          DOXYGEN_OUTPUT_DIR=$(pwd)/../dist/doxygen doxygen - <<'DOXY'
+          @INCLUDE = Doxyfile
+          GENERATE_HTML = YES
+          GENERATE_XML = NO
+          DOXY
+      - name: Upload C++ documentation artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cpp-docs
+          path: dist/doxygen/html
+          retention-days: 7

@@ -1,0 +1,133 @@
+name: Build Release Wheels
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Git tag or ref to build (defaults to the branch the workflow is run from)."
+        required: false
+        type: string
+  push:
+    tags:
+      - "*"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The extension uses the stable ABI: a single cp312-abi3 wheel per platform
+  # covers every CPython >= 3.12.
+  CIBW_BUILD: "cp312-*"
+  CIBW_SKIP: "*-musllinux_*"
+  CIBW_TEST_REQUIRES: "pytest openpyxl matplotlib"
+  CIBW_TEST_COMMAND: "cd {project}/unittests/python && python -m pytest -q ."
+  CIBW_TEST_ENVIRONMENT: "MPLBACKEND=Agg"
+
+jobs:
+  build_wheels:
+    name: wheels (${{ matrix.name }})
+    runs-on: ${{ matrix.runs-on }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runs-on: ubuntu-latest
+            archs: x86_64
+          - name: linux-aarch64
+            runs-on: ubuntu-24.04-arm
+            archs: aarch64
+          - name: windows-AMD64
+            runs-on: windows-latest
+            archs: AMD64
+          - name: windows-ARM64
+            runs-on: windows-11-arm
+            archs: ARM64
+          - name: macos-universal2
+            runs-on: macos-latest
+            archs: universal2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Detect runner CPU count
+        id: cpu_count
+        shell: bash
+        run: echo "count=$(python -c 'import os; print(os.cpu_count() or 1)')" >> "$GITHUB_OUTPUT"
+      - name: Build wheels
+        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
+        env:
+          CIBW_ARCHS: ${{ matrix.archs }}
+          CIBW_BEFORE_BUILD_LINUX: rm -rf "{project}/build"
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
+          # std::from_chars/std::to_chars for doubles require macOS >= 13.3.
+          MACOSX_DEPLOYMENT_TARGET: "13.3"
+          CIBW_ENVIRONMENT: >
+            CMAKE_BUILD_PARALLEL_LEVEL=${{ steps.cpu_count.outputs.count }}
+            MACOSX_DEPLOYMENT_TARGET=13.3
+            CMAKE_ARGS='-DDATA_CUBE_HARDENING=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3'
+      - name: Upload artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: wheels-${{ matrix.name }}
+          path: ./wheelhouse/*.whl
+
+  build_sdist:
+    name: sdist
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Build sdist
+        run: pipx run build --sdist --outdir wheelhouse
+      - name: Upload artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: wheels-sdist
+          path: ./wheelhouse/*.tar.gz
+
+  publish_wheels:
+    name: Publish wheels to GitHub Release
+    if: github.ref_type == 'tag' || inputs.tag != ''
+    needs: [build_wheels, build_sdist]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download wheel artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: wheels-*
+          path: wheelhouse
+          merge-multiple: true
+      - name: Attach wheels to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${INPUT_TAG}"
+          if [ -z "${tag}" ]; then
+            tag="${GITHUB_REF_NAME}"
+          fi
+          tag="${tag#refs/tags/}"
+          if ! gh release view "${tag}" >/dev/null 2>&1; then
+            gh release create "${tag}" --verify-tag --title "${tag}" --notes "" >/dev/null 2>&1 || \
+              gh release view "${tag}" >/dev/null 2>&1
+          fi
+          gh release upload "${tag}" ./wheelhouse/* --clobber

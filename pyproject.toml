@@ -1,0 +1,80 @@
+[build-system]
+requires = ["scikit-build-core>=0.8", "nanobind>=2.4", "numpy>=2.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "data-cube"
+version = "0.1.0"
+description = "Processes logs coming from experiments and builds pivot views, implemented in C++."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "pandas>=2.2",
+]
+
+[project.optional-dependencies]
+excel = ["openpyxl>=3.1", "matplotlib"]
+style = [
+    "black==26.10.1",
+    "clang-format==22.1.8",
+    "ruff==0.17.6",
+]
+dev = [
+    "data-cube[style,excel]",
+    "cmake>=3.26",
+    "pytest>=7",
+    "pytest-cov",
+]
+docs = [
+    "data-cube[excel]",
+    "breathe",
+    "myst-parser",
+    "pydata-sphinx-theme",
+    "sphinx>=7",
+    "sphinx-copybutton",
+    "sphinx-gallery",
+]
+
+[project.urls]
+Homepage = "https://github.com/xadupre/data-cube"
+Repository = "https://github.com/xadupre/data-cube"
+
+[tool.scikit-build]
+cmake.version = ">=3.26"
+wheel.packages = ["data_cube"]
+# The extension uses the stable ABI, a single wheel covers every CPython >= 3.12.
+wheel.py-api = "cp312"
+install.strip = true
+build-dir = "build/{wheel_tag}"
+# The C++ development files (static library, headers, CMake package) are
+# released separately (see .github/workflows/build_release_cpp.yml).
+cmake.define.DATA_CUBE_INSTALL = "OFF"
+wheel.exclude = ["**/*.cc", "**/*.h"]
+
+[tool.pytest.ini_options]
+testpaths = ["unittests"]
+
+[tool.black]
+line-length = 98
+skip-magic-trailing-comma = true
+
+[tool.ruff]
+exclude = [".eggs", ".git", "build", "dist"]
+line-length = 98
+
+[tool.ruff.lint]
+select = ["B", "C4", "E", "F", "G", "ISC", "LOG", "PIE", "PYI", "RUF", "SIM", "T10", "UP", "W", "YTT"]
+
+[tool.ruff.lint.extend-per-file-ignores]
+"**" = [
+    "UP031",
+    "B028", "B905", "C401", "C408", "PYI041",
+    "RUF001", "RUF002", "RUF003", "RUF010", "RUF012", "RUF100",
+    "SIM102", "SIM103", "SIM108", "UP006", "UP007", "UP035", "UP045",
+]
+"*/__init__.py" = ["F401"]
+"docs/**" = ["B018", "E402"]
+"unittests/**" = ["B023", "B904", "E731"]

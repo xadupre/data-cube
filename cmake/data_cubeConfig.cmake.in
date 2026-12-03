@@ -1,0 +1,5 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/data_cubeTargets.cmake")
+
+check_required_components(data_cube)

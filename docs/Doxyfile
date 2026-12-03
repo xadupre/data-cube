@@ -1,0 +1,14 @@
+PROJECT_NAME           = "data-cube"
+PROJECT_BRIEF          = "Pivot views over experiment logs, implemented in C++"
+OUTPUT_DIRECTORY       = $(DOXYGEN_OUTPUT_DIR)
+INPUT                  = ../data_cube/cube_core
+FILE_PATTERNS          = *.h
+RECURSIVE              = YES
+GENERATE_XML           = YES
+GENERATE_HTML          = NO
+GENERATE_LATEX         = NO
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = YES
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = NO

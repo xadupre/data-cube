@@ -1,0 +1,497 @@
+/**
+ * @file frame.cc
+ * @brief Implementation of Frame.
+ */
+#include "cube_core/frame.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <numeric>
+#include <sstream>
+#include <stdexcept>
+#include <unordered_set>
+
+namespace data_cube {
+
+namespace {
+
+struct TupleLess {
+  bool operator()(const std::vector<Value> &a, const std::vector<Value> &b) const {
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+      const int c = compare_values(a[i], b[i]);
+      if (c != 0)
+        return c < 0;
+    }
+    return a.size() < b.size();
+  }
+};
+
+int compare_levels(const std::vector<Column> &levels, size_t i, size_t j) {
+  for (const auto &level : levels) {
+    const int c = level.compare(i, j);
+    if (c != 0)
+      return c;
+  }
+  return 0;
+}
+
+std::vector<size_t> sorted_permutation(const std::vector<Column> &levels, size_t n) {
+  std::vector<size_t> perm(n);
+  std::iota(perm.begin(), perm.end(), 0);
+  std::stable_sort(perm.begin(), perm.end(),
+                   [&](size_t a, size_t b) { return compare_levels(levels, a, b) < 0; });
+  return perm;
+}
+
+ColumnType merged_type(const std::vector<const Column *> &columns) {
+  bool first = true;
+  ColumnType type = ColumnType::Float64;
+  for (const Column *c : columns) {
+    if (c->size() > 0 && c->null_count() == c->size())
+      continue;
+    type = first ? c->type() : Column::common_type(type, c->type());
+    first = false;
+  }
+  return type;
+}
+
+std::vector<size_t> permute_inverse(const std::vector<std::string> &current,
+                                    const std::vector<std::string> &names) {
+  if (names.size() != current.size())
+    throw std::invalid_argument("reorder_levels expects " + std::to_string(current.size()) +
+                                " level names.");
+  std::vector<size_t> perm;
+  for (const auto &n : names) {
+    auto it = std::find(current.begin(), current.end(), n);
+    if (it == current.end())
+      throw std::invalid_argument("Unable to find level '" + n + "'.");
+    perm.push_back(static_cast<size_t>(it - current.begin()));
+  }
+  return perm;
+}
+
+} // namespace
+
+size_t Frame::num_rows() const {
+  if (!index.empty())
+    return index[0].size();
+  if (!data.empty())
+    return data[0].size();
+  return 0;
+}
+
+size_t Frame::num_columns() const {
+  if (!columns.empty())
+    return columns[0].size();
+  return data.size();
+}
+
+std::vector<Value> Frame::row_key(size_t row) const {
+  std::vector<Value> key;
+  key.reserve(index.size());
+  for (const auto &level : index)
+    key.push_back(level.get(row));
+  return key;
+}
+
+std::vector<Value> Frame::column_key(size_t col) const {
+  std::vector<Value> key;
+  key.reserve(columns.size());
+  for (const auto &level : columns)
+    key.push_back(level.get(col));
+  return key;
+}
+
+int Frame::index_level(const std::string &name) const {
+  auto it = std::find(index_names.begin(), index_names.end(), name);
+  return it == index_names.end() ? -1 : static_cast<int>(it - index_names.begin());
+}
+
+int Frame::column_level(const std::string &name) const {
+  auto it = std::find(column_names.begin(), column_names.end(), name);
+  return it == column_names.end() ? -1 : static_cast<int>(it - column_names.begin());
+}
+
+int Frame::find_column(const std::vector<Value> &key) const {
+  for (size_t c = 0; c < num_columns(); ++c) {
+    bool eq = key.size() == columns.size();
+    for (size_t l = 0; eq && l < columns.size(); ++l)
+      eq = values_equal(columns[l].get(c), key[l]);
+    if (eq)
+      return static_cast<int>(c);
+  }
+  return -1;
+}
+
+void Frame::check() const {
+  if (index.size() != index_names.size())
+    throw std::runtime_error("Frame: index and index_names mismatch.");
+  if (columns.size() != column_names.size())
+    throw std::runtime_error("Frame: columns and column_names mismatch.");
+  const size_t nr = num_rows(), nc = num_columns();
+  for (const auto &l : index)
+    if (l.size() != nr)
+      throw std::runtime_error("Frame: inconsistent index level size.");
+  for (const auto &l : columns)
+    if (l.size() != nc)
+      throw std::runtime_error("Frame: inconsistent column level size.");
+  if (data.size() != nc)
+    throw std::runtime_error("Frame: inconsistent number of data columns.");
+  for (const auto &d : data)
+    if (d.size() != nr)
+      throw std::runtime_error("Frame: inconsistent data column size.");
+}
+
+void Frame::sort_index() {
+  const auto perm = sorted_permutation(index, num_rows());
+  for (auto &l : index)
+    l = l.take(perm);
+  for (auto &d : data)
+    d = d.take(perm);
+}
+
+void Frame::sort_columns() {
+  const auto perm = sorted_permutation(columns, num_columns());
+  for (auto &l : columns)
+    l = l.take(perm);
+  std::vector<Column> new_data;
+  new_data.reserve(data.size());
+  for (size_t p : perm)
+    new_data.push_back(std::move(data[p]));
+  data = std::move(new_data);
+}
+
+void Frame::reorder_column_levels(const std::vector<std::string> &names) {
+  const auto perm = permute_inverse(column_names, names);
+  std::vector<Column> levels;
+  for (size_t p : perm)
+    levels.push_back(std::move(columns[p]));
+  columns = std::move(levels);
+  column_names = names;
+}
+
+void Frame::reorder_index_levels(const std::vector<std::string> &names) {
+  const auto perm = permute_inverse(index_names, names);
+  std::vector<Column> levels;
+  for (size_t p : perm)
+    levels.push_back(std::move(index[p]));
+  index = std::move(levels);
+  index_names = names;
+}
+
+Frame Frame::transpose() const {
+  Frame res;
+  res.index_names = column_names;
+  res.index = columns;
+  res.column_names = index_names;
+  res.columns = index;
+  const size_t nr = num_rows(), nc = num_columns();
+  std::vector<const Column *> all;
+  for (const auto &d : data)
+    all.push_back(&d);
+  const ColumnType type = merged_type(all);
+  for (size_t r = 0; r < nr; ++r) {
+    Column c(type, 0);
+    for (size_t j = 0; j < nc; ++j)
+      c.push_back(data[j].get(r));
+    res.data.push_back(std::move(c));
+  }
+  return res;
+}
+
+Frame Frame::stack(const std::string &level) const {
+  const int pos = column_level(level);
+  if (pos < 0)
+    throw std::invalid_argument("Unable to find column level '" + level + "'.");
+  const size_t nc = num_columns(), nr = num_rows();
+  std::vector<Value> level_values;
+  std::map<std::vector<Value>, size_t, TupleLess> level_pos;
+  std::vector<std::vector<Value>> rest_keys;
+  std::map<std::vector<Value>, size_t, TupleLess> rest_pos;
+  std::vector<size_t> col_level(nc), col_rest(nc);
+  for (size_t c = 0; c < nc; ++c) {
+    std::vector<Value> key = column_key(c);
+    std::vector<Value> lv = {key[static_cast<size_t>(pos)]};
+    auto [it, inserted] = level_pos.try_emplace(lv, level_values.size());
+    if (inserted)
+      level_values.push_back(lv[0]);
+    col_level[c] = it->second;
+    key.erase(key.begin() + pos);
+    auto [it2, inserted2] = rest_pos.try_emplace(key, rest_keys.size());
+    if (inserted2)
+      rest_keys.push_back(key);
+    col_rest[c] = it2->second;
+  }
+  const size_t nl = level_values.size();
+  Frame res;
+  res.index_names = index_names;
+  res.index_names.push_back(level);
+  std::vector<size_t> rows;
+  rows.reserve(nr * nl);
+  for (size_t r = 0; r < nr; ++r)
+    for (size_t k = 0; k < nl; ++k)
+      rows.push_back(r);
+  for (const auto &l : index)
+    res.index.push_back(l.take(rows));
+  Column new_level(columns[static_cast<size_t>(pos)].type(), 0);
+  for (size_t r = 0; r < nr; ++r)
+    for (size_t k = 0; k < nl; ++k)
+      new_level.push_back(level_values[k]);
+  res.index.push_back(std::move(new_level));
+
+  if (columns.size() == 1) {
+    res.column_names = {""};
+    res.columns.push_back(Column::from_strings({"VALUE"}));
+  } else {
+    for (size_t l = 0; l < columns.size(); ++l) {
+      if (static_cast<int>(l) == pos)
+        continue;
+      res.column_names.push_back(column_names[l]);
+      Column lc(columns[l].type(), 0);
+      const size_t shift = static_cast<int>(l) > pos ? l - 1 : l;
+      for (const auto &key : rest_keys)
+        lc.push_back(key[shift]);
+      res.columns.push_back(std::move(lc));
+    }
+  }
+  const size_t n_rest = rest_keys.size();
+  std::vector<std::vector<const Column *>> sources(n_rest);
+  for (size_t c = 0; c < nc; ++c)
+    sources[col_rest[c]].push_back(&data[c]);
+  for (size_t j = 0; j < n_rest; ++j)
+    res.data.emplace_back(merged_type(sources[j]), nr * nl);
+  for (size_t c = 0; c < nc; ++c) {
+    Column &target = res.data[col_rest[c]];
+    for (size_t r = 0; r < nr; ++r) {
+      Value v = data[c].get(r);
+      if (!is_null(v))
+        target.set(r * nl + col_level[c], v);
+    }
+  }
+  return res;
+}
+
+Frame Frame::reset_index() const {
+  Frame res;
+  const size_t nr = num_rows();
+  res.column_names = column_names;
+  const size_t n_levels = std::max<size_t>(columns.size(), 1);
+  if (columns.empty())
+    res.column_names = {""};
+  res.columns.assign(n_levels, Column(ColumnType::String, 0));
+  for (size_t l = 0; l < index.size(); ++l) {
+    for (size_t k = 0; k < n_levels; ++k)
+      res.columns[k].push_back(k == 0 ? Value(index_names[l]) : Value(std::string()));
+    res.data.push_back(index[l]);
+  }
+  for (size_t k = 0; k < columns.size(); ++k)
+    res.columns[k].append(columns[k]);
+  for (const auto &d : data)
+    res.data.push_back(d);
+  std::vector<int64_t> range(nr);
+  std::iota(range.begin(), range.end(), 0);
+  res.index_names = {""};
+  res.index.push_back(Column::from_int64(std::move(range)));
+  return res;
+}
+
+Frame Frame::select_columns(const std::vector<size_t> &cols) const {
+  Frame res;
+  res.index_names = index_names;
+  res.index = index;
+  res.column_names = column_names;
+  for (const auto &l : columns)
+    res.columns.push_back(l.take(cols));
+  for (size_t c : cols)
+    res.data.push_back(data[c]);
+  return res;
+}
+
+void Frame::append_columns(const Frame &other) {
+  if (other.num_rows() != num_rows())
+    throw std::invalid_argument("append_columns: row mismatch.");
+  if (other.columns.size() != columns.size())
+    throw std::invalid_argument("append_columns: column levels mismatch.");
+  for (size_t l = 0; l < columns.size(); ++l)
+    columns[l].append(other.columns[l]);
+  for (const auto &d : other.data)
+    data.push_back(d);
+}
+
+Frame Frame::group_by_index_level(const std::string &level,
+                                  const std::vector<std::string> &aggregations) const {
+  const int pos = index_level(level);
+  if (pos < 0)
+    throw std::invalid_argument("Unable to find index level '" + level + "'.");
+  if (aggregations.size() != num_columns())
+    throw std::invalid_argument("group_by_index_level expects one aggregation per column.");
+  const Column &key = index[static_cast<size_t>(pos)];
+  std::vector<size_t> perm(key.size());
+  std::iota(perm.begin(), perm.end(), 0);
+  std::stable_sort(perm.begin(), perm.end(),
+                   [&](size_t a, size_t b) { return key.compare(a, b) < 0; });
+  std::vector<std::vector<size_t>> groups;
+  for (size_t k = 0; k < perm.size(); ++k) {
+    if (k == 0 || key.compare(perm[k - 1], perm[k]) != 0)
+      groups.emplace_back();
+    groups.back().push_back(perm[k]);
+  }
+  Frame res;
+  res.index_names = {level};
+  std::vector<size_t> firsts;
+  for (const auto &g : groups)
+    firsts.push_back(g[0]);
+  res.index.push_back(key.take(firsts));
+  res.column_names = column_names;
+  res.columns = columns;
+  for (size_t c = 0; c < data.size(); ++c) {
+    std::vector<Value> values;
+    for (const auto &g : groups)
+      values.push_back(aggregate(data[c], g, aggregations[c]));
+    res.data.push_back(Column::from_values(values));
+  }
+  return res;
+}
+
+std::string Frame::to_string(size_t max_rows) const {
+  std::ostringstream os;
+  const size_t nr = std::min(max_rows, num_rows());
+  std::vector<std::vector<std::string>> grid;
+  const size_t n_idx = index.size();
+  for (size_t l = 0; l < columns.size(); ++l) {
+    std::vector<std::string> line(n_idx, "");
+    if (n_idx > 0)
+      line[n_idx - 1] = column_names[l];
+    for (size_t c = 0; c < num_columns(); ++c)
+      line.push_back(value_to_string(columns[l].get(c)));
+    grid.push_back(line);
+  }
+  grid.push_back(index_names);
+  grid.back().resize(n_idx + num_columns());
+  for (size_t r = 0; r < nr; ++r) {
+    std::vector<std::string> line;
+    for (const auto &l : index) {
+      Value v = l.get(r);
+      line.push_back(is_null(v) ? "NaN" : value_to_string(v));
+    }
+    for (const auto &d : data) {
+      Value v = d.get(r);
+      line.push_back(is_null(v) ? "NaN" : value_to_string(v));
+    }
+    grid.push_back(line);
+  }
+  std::vector<size_t> widths(n_idx + num_columns(), 0);
+  for (const auto &line : grid)
+    for (size_t k = 0; k < line.size(); ++k)
+      widths[k] = std::max(widths[k], line[k].size());
+  for (const auto &line : grid) {
+    for (size_t k = 0; k < line.size(); ++k) {
+      if (k > 0)
+        os << "  ";
+      os << std::string(widths[k] - line[k].size(), ' ') << line[k];
+    }
+    os << "\n";
+  }
+  if (nr < num_rows())
+    os << "...\n";
+  os << "[" << num_rows() << " rows x " << num_columns() << " columns]";
+  return os.str();
+}
+
+bool is_supported_aggregation(const std::string &aggregation) {
+  static const std::unordered_set<std::string> names = {"sum", "mean",  "median",  "min",
+                                                        "max", "count", "first",   "last",
+                                                        "std", "var",   "nunique", "size"};
+  return names.count(aggregation) > 0;
+}
+
+Value aggregate(const Column &column, const std::vector<size_t> &rows,
+                const std::string &aggregation) {
+  if (aggregation == "size")
+    return static_cast<int64_t>(rows.size());
+  std::vector<size_t> valid;
+  valid.reserve(rows.size());
+  for (size_t r : rows)
+    if (!column.is_null(r))
+      valid.push_back(r);
+  if (aggregation == "count")
+    return static_cast<int64_t>(valid.size());
+  if (aggregation == "first")
+    return valid.empty() ? Value() : column.get(valid.front());
+  if (aggregation == "last")
+    return valid.empty() ? Value() : column.get(valid.back());
+  if (aggregation == "nunique") {
+    std::vector<int64_t> codes;
+    Column sub = column.take(valid);
+    return static_cast<int64_t>(sub.factorize(&codes));
+  }
+  if (aggregation == "min" || aggregation == "max") {
+    if (valid.empty())
+      return std::monostate{};
+    size_t best = valid[0];
+    for (size_t r : valid) {
+      const int c = column.compare(r, best);
+      if ((aggregation == "min" && c < 0) || (aggregation == "max" && c > 0))
+        best = r;
+    }
+    return column.get(best);
+  }
+  if (aggregation == "sum") {
+    switch (column.type()) {
+    case ColumnType::Int64: {
+      int64_t s = 0;
+      for (size_t r : valid)
+        s += column.int_at(r);
+      return s;
+    }
+    case ColumnType::Float64: {
+      double s = 0;
+      for (size_t r : valid)
+        s += column.double_at(r);
+      return s;
+    }
+    case ColumnType::String: {
+      std::string s;
+      for (size_t r : valid)
+        s += column.string_at(r);
+      return s;
+    }
+    default:
+      throw std::invalid_argument("Aggregation 'sum' is not supported for timestamps.");
+    }
+  }
+  if (!column.is_numeric())
+    throw std::invalid_argument("Aggregation '" + aggregation +
+                                "' is only supported for numerical columns.");
+  std::vector<double> x;
+  x.reserve(valid.size());
+  for (size_t r : valid)
+    x.push_back(column.as_double(r));
+  const double nan = std::nan("");
+  if (aggregation == "mean") {
+    if (x.empty())
+      return nan;
+    return std::accumulate(x.begin(), x.end(), 0.0) / static_cast<double>(x.size());
+  }
+  if (aggregation == "median") {
+    if (x.empty())
+      return nan;
+    std::sort(x.begin(), x.end());
+    const size_t n = x.size();
+    return n % 2 == 1 ? x[n / 2] : (x[n / 2 - 1] + x[n / 2]) / 2;
+  }
+  if (aggregation == "std" || aggregation == "var") {
+    if (x.size() < 2)
+      return nan;
+    const double m = std::accumulate(x.begin(), x.end(), 0.0) / static_cast<double>(x.size());
+    double s = 0;
+    for (double v : x)
+      s += (v - m) * (v - m);
+    const double var = s / static_cast<double>(x.size() - 1);
+    return aggregation == "var" ? var : std::sqrt(var);
+  }
+  throw std::invalid_argument("Unsupported aggregation '" + aggregation + "'.");
+}
+
+} // namespace data_cube

@@ -1,0 +1,117 @@
+name: ci-1-core
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  core_tests:
+    name: core (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.14"
+          - os: windows-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.13"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set parallel build level
+        shell: bash
+        run: |
+          CMAKE_BUILD_PARALLEL_LEVEL=$(python -c 'import os; print(os.cpu_count() or 1)')
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL}" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: python -m pip install "cmake>=3.26" "nanobind>=2.4" "numpy>=2.0" "pandas>=2.2" setuptools openpyxl matplotlib pytest
+
+      - name: Build the extension and run the C++ unit tests
+        run: python setup.py build_ext --inplace --cpp-tests
+
+      - name: Run Python unit tests
+        shell: bash
+        env:
+          UNITTEST_GOING: "1"
+          MPLBACKEND: Agg
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest --durations=10 unittests/python
+
+  cpp_install:
+    name: C++ install and consumer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install CMake
+        run: python -m pip install "cmake>=3.26"
+      - name: Build, test, install and consume the C++ library
+        shell: bash
+        run: |
+          prefix="$RUNNER_TEMP/data-cube-cpp"
+          cmake -S . -B build/cpp -DCMAKE_BUILD_TYPE=Release -DDATA_CUBE_BUILD_PYTHON=OFF \
+            -DDATA_CUBE_BUILD_TESTS=ON -DDATA_CUBE_HARDENING=ON -DCMAKE_INSTALL_PREFIX="$prefix"
+          cmake --build build/cpp --config Release --parallel
+          ctest --test-dir build/cpp -C Release --output-on-failure
+          cmake --install build/cpp --config Release
+          cmake -S unittests/consumer -B build/consumer -DCMAKE_PREFIX_PATH="$prefix"
+          cmake --build build/consumer --config Release
+          ctest --test-dir build/consumer -C Release --output-on-failure
+          for example in examples/*/; do
+            name=$(basename "$example")
+            cmake -S "$example" -B "build/examples/$name" -DCMAKE_PREFIX_PATH="$prefix"
+            cmake --build "build/examples/$name" --config Release
+            ctest --test-dir "build/examples/$name" -C Release --output-on-failure
+          done
+
+  wheel:
+    name: wheel (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+      - name: Build and install the wheel
+        run: |
+          python -m pip install build
+          python -m build --wheel --outdir wheelhouse
+          python -m pip install wheelhouse/*.whl pytest openpyxl matplotlib
+      - name: Run Python unit tests against the installed wheel
+        env:
+          MPLBACKEND: Agg
+        run: |
+          cd unittests/python
+          python -m pytest --durations=10 .

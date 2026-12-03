@@ -1,0 +1,106 @@
+name: Build C++ Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Git tag or ref to build (defaults to the branch the workflow is run from)."
+        required: false
+        type: string
+  release:
+    types: [published]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build_cpp_artifacts:
+    name: cpp (${{ matrix.artifact_suffix }})
+    runs-on: ${{ matrix.runs-on }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact_suffix: linux-x86_64
+            runs-on: ubuntu-24.04
+            archive_ext: tar.gz
+          - artifact_suffix: linux-aarch64
+            runs-on: ubuntu-24.04-arm
+            archive_ext: tar.gz
+          - artifact_suffix: windows-AMD64
+            runs-on: windows-latest
+            archive_ext: zip
+          - artifact_suffix: windows-ARM64
+            runs-on: windows-11-arm
+            archive_ext: zip
+          - artifact_suffix: macos-universal2
+            runs-on: macos-latest
+            # std::from_chars/std::to_chars for doubles require macOS >= 13.3.
+            cmake_extra: "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+            archive_ext: tar.gz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Install CMake
+        run: python -m pip install "cmake>=3.26"
+
+      - name: Configure, build, test and install
+        shell: bash
+        env:
+          CMAKE_EXTRA: ${{ matrix.cmake_extra || '' }}
+        run: |
+          cmake -S . -B build/cpp -DCMAKE_BUILD_TYPE=Release -DDATA_CUBE_BUILD_PYTHON=OFF \
+            -DDATA_CUBE_BUILD_TESTS=ON -DDATA_CUBE_HARDENING=ON \
+            -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/dist/data-cube-cpp" ${CMAKE_EXTRA}
+          cmake --build build/cpp --config Release --parallel
+          ctest --test-dir build/cpp -C Release --output-on-failure
+          cmake --install build/cpp --config Release
+
+      - name: Archive (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cd "${{ github.workspace }}/dist"
+          tar -czf "data-cube-cpp-${{ matrix.artifact_suffix }}.tar.gz" data-cube-cpp/
+
+      - name: Archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $src  = "${{ github.workspace }}\dist\data-cube-cpp"
+          $dest = "${{ github.workspace }}\dist\data-cube-cpp-${{ matrix.artifact_suffix }}.zip"
+          Compress-Archive -Path $src -DestinationPath $dest
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cpp-${{ matrix.artifact_suffix }}
+          path: ${{ github.workspace }}/dist/data-cube-cpp-${{ matrix.artifact_suffix }}.${{ matrix.archive_ext }}
+
+  publish_cpp_release:
+    needs: build_cpp_artifacts
+    if: ${{ github.event_name == 'release' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download C++ artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: cpp-*
+          path: release-artifacts
+          merge-multiple: true
+      - name: Attach to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" release-artifacts/* --repo "$GITHUB_REPOSITORY"
