@@ -20,10 +20,6 @@ comparison, detection of changes over time) is implemented in C++ and exposed
 to Python with `nanobind <https://github.com/wjakob/nanobind>`_. Inputs and outputs are :class:`pandas.DataFrame`.
 The C++ library can also be used directly without Python.
 
-This project is a C++ port of class ``CubeLogs`` from
-`yet-another-onnx-builder <https://github.com/xadupre/yet-another-onnx-builder>`_
-(``yobx/helpers/cube_helper.py``), renamed into ``DataCube``.
-
 .. toctree::
     :maxdepth: 2
 

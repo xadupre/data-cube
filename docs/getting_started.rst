@@ -96,13 +96,10 @@ The same in C++:
     find_package(data_cube CONFIG REQUIRED)
     target_link_libraries(my_target PRIVATE data_cube::lib_data_cube)
 
-Differences with CubeLogs
-+++++++++++++++++++++++++
+Behaviour notes
++++++++++++++++
 
-``DataCube`` is a port of ``CubeLogs`` (`yobx <https://github.com/xadupre/yet-another-onnx-builder>`_).
-``CubeLogsPerformance`` is not ported. The main differences are:
-
-* errors raise :class:`ValueError` instead of :class:`AssertionError`,
+* errors raise :class:`ValueError`,
 * aggregations (``agg_args``) are defined by their names (``sum``, ``mean``, ``median``,
   ``min``, ``max``, ``count``, ``first``, ``last``, ``std``, ``var``, ``nunique``, ``size``),
   a callable returning one of those names per column is still allowed,
@@ -114,5 +111,4 @@ Differences with CubeLogs
   combination of keys (the last one in case of ties),
 * :attr:`DataCube.data <data_cube.DataCube.data>` is a copy of the C++ data converted into
   a dataframe, modifying it has no impact on the cube,
-* the column levels of a view follow the order of the keys
-  (``CubeLogs`` used a python set), the view is otherwise the same.
+* the column levels of a view follow the order of the keys.

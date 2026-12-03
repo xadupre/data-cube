@@ -50,7 +50,7 @@ Loading
 Views
 +++++
 
-:cpp:func:`data_cube::DataCube::view` follows the steps of ``CubeLogs.view``:
+:cpp:func:`data_cube::DataCube::view` follows these steps:
 optional fix of keys changing over time, optional aggregation over ``key_agg``,
 removal of keys with a unique value, ordering of column levels, removal of rows
 with only missing values, pivot (``key_index`` gives the rows, the other keys give
