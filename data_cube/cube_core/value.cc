@@ -278,10 +278,14 @@ bool parse_timestamp(std::string_view text, int64_t *ns) {
   const int64_t seconds = days * kSecondsPerDay + hour * 3600 + minute * 60 + second - offset;
   // Nanoseconds since the epoch must fit into an int64 (years 1677 to 2262).
   constexpr int64_t max_seconds = std::numeric_limits<int64_t>::max() / kNsPerSecond;
-  if (seconds > max_seconds || seconds < -max_seconds ||
-      (seconds == max_seconds && frac > std::numeric_limits<int64_t>::max() % kNsPerSecond))
+  constexpr int64_t min_seconds = std::numeric_limits<int64_t>::min() / kNsPerSecond;
+  if (seconds > max_seconds || seconds < min_seconds - 1 ||
+      (seconds == max_seconds && frac > std::numeric_limits<int64_t>::max() % kNsPerSecond) ||
+      (seconds == min_seconds - 1 &&
+       frac < kNsPerSecond + std::numeric_limits<int64_t>::min() % kNsPerSecond))
     return false;
-  *ns = seconds * kNsPerSecond + frac;
+  *ns = seconds < min_seconds ? (seconds + 1) * kNsPerSecond + (frac - kNsPerSecond)
+                              : seconds * kNsPerSecond + frac;
   return true;
 }
 
