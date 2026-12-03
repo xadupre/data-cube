@@ -1,0 +1,63 @@
+[workspace]
+name = "data-cube"
+description = "Pivot views over experiment logs, C++ with Python bindings"
+channels = ["conda-forge"]
+platforms = ["linux-64", "osx-arm64", "win-64"]
+
+# Environment providing the build, test and documentation dependencies
+# declared in pyproject.toml. The package is used from the source tree
+# (PYTHONPATH), it is never installed into the environment.
+
+[dependencies]
+python = ">=3.12"
+numpy = ">=2.0"
+pandas = ">=2.2"
+cmake = ">=3.26"
+ninja = "*"
+nanobind = ">=2.4"
+setuptools = "*"
+pip = "*"
+
+[target.linux-64.dependencies]
+cxx-compiler = "*"
+
+[target.win-64.dependencies]
+cxx-compiler = "*"
+
+[activation.env]
+PYTHONPATH = "$PIXI_PROJECT_ROOT"
+
+[tasks]
+build = "python setup.py build_ext --inplace --cpp-tests"
+test = "python -m pytest --durations=10 unittests/python"
+
+[target.osx-arm64.tasks]
+build = { cmd = "python setup.py build_ext --inplace --cpp-tests", env = { MACOSX_DEPLOYMENT_TARGET = "13.3" } }
+
+[feature.dev.dependencies]
+black = "*"
+clang-format = "*"
+matplotlib-base = "*"
+openpyxl = "*"
+pytest = ">=7"
+pytest-cov = "*"
+ruff = "*"
+
+[feature.docs.dependencies]
+breathe = "*"
+doxygen = "*"
+matplotlib-base = "*"
+myst-parser = "*"
+openpyxl = "*"
+pydata-sphinx-theme = "*"
+sphinx = ">=7"
+sphinx-copybutton = "*"
+sphinx-gallery = "*"
+
+[feature.docs.tasks]
+docs = "python -m sphinx -W -b html docs dist/html"
+
+[environments]
+default = { solve-group = "default" }
+dev = { features = ["dev"], solve-group = "default" }
+docs = { features = ["docs"], solve-group = "default" }

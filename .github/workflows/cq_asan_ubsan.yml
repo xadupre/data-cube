@@ -1,0 +1,106 @@
+name: acq - asan-ubsan
+
+on:
+  schedule:
+    # Run daily at 06:15 UTC, skipped if no commit landed in the last 24 hours.
+    - cron: "15 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check_recent_commit:
+    name: check recent commit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      should_run: ${{ steps.decide.outputs.should_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - id: decide
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "Trigger is ${{ github.event_name }}; running unconditionally."
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # On scheduled runs, only proceed when a commit was made on the
+          # default branch within the last 24 hours.
+          recent=$(git log -1 --since='24 hours ago' --format=%H || true)
+          if [ -n "$recent" ]; then
+            echo "Recent commit found: $recent"
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No commit in the last 24 hours; skipping."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  sanitizer_build_ubuntu:
+    name: asan+ubsan (ubuntu-latest, py3.13)
+    needs: check_recent_commit
+    if: needs.check_recent_commit.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+
+      - name: Install clang
+        run: sudo apt-get install -y clang
+
+      - name: Set parallel build level
+        shell: bash
+        run: |
+          CMAKE_BUILD_PARALLEL_LEVEL=$(python -c 'import os; print(os.cpu_count() or 1)')
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL}" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: python -m pip install "cmake>=3.26" "nanobind>=2.4" "numpy>=2.0" "pandas>=2.2" setuptools openpyxl matplotlib pytest
+
+      - name: Build the extension and the C++ unit tests (Debug + ASan + UBSan)
+        env:
+          CC: clang
+          CXX: clang++
+          CXXFLAGS: -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
+          LDFLAGS: -fsanitize=address,undefined
+          CMAKE_ARGS: -DCMAKE_BUILD_TYPE=Debug -DDATA_CUBE_BUILD_TESTS=ON
+          # Leaks are checked below with the C++ tests, CPython is not instrumented.
+          ASAN_OPTIONS: detect_leaks=0
+        run: python setup.py build_ext --inplace
+
+      - name: Run C++ unit tests
+        env:
+          # googletest and libstdc++ are not instrumented for container-overflow checks.
+          ASAN_OPTIONS: detect_leaks=1:strict_init_order=1:check_initialization_order=1:detect_container_overflow=0:alloc_dealloc_mismatch=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build/temp --output-on-failure
+
+      - name: Run Python unit tests
+        env:
+          # CPython is not built with sanitizers, leak detection reports false positives.
+          ASAN_OPTIONS: detect_leaks=0:strict_init_order=1:check_initialization_order=1:detect_container_overflow=0:alloc_dealloc_mismatch=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          UNITTEST_GOING: "1"
+          MPLBACKEND: Agg
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          # The sanitizer runtimes must be preloaded with a non-instrumented interpreter.
+          ASAN_LIB=$(clang -print-file-name=libclang_rt.asan-x86_64.so)
+          UBSAN_LIB=$(clang -print-file-name=libclang_rt.ubsan_standalone-x86_64.so)
+          export LD_PRELOAD="${ASAN_LIB}:${UBSAN_LIB}"
+          python -m pytest --durations=10 unittests/python

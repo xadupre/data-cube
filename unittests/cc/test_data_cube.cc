@@ -63,6 +63,11 @@ TEST(Value, ParseTimestamp) {
   EXPECT_EQ("2025-01-02 03:04:05.500000", format_timestamp(a));
   EXPECT_FALSE(parse_timestamp("not a date", &a));
   EXPECT_FALSE(parse_timestamp("2025-13-01", &a));
+  // Out of the range of int64 nanoseconds since the epoch.
+  EXPECT_FALSE(parse_timestamp("0225-01-01", &a));
+  EXPECT_FALSE(parse_timestamp("2263-01-01", &a));
+  EXPECT_TRUE(parse_timestamp("1678-01-01", &a));
+  EXPECT_TRUE(parse_timestamp("2262-04-11", &a));
 }
 
 TEST(Value, Compare) {
@@ -149,6 +154,15 @@ TEST(DataCube, LoadDuplicates) {
   DataCube cube2({t}, "date", {"version_.*", "model_.*"}, {"time_.*"}, {}, true);
   cube2.load();
   EXPECT_EQ(1u, cube2.shape().first);
+}
+
+TEST(DataCube, LoadTimeOutOfRange) {
+  Table t = read_csv_string("date,model_name,time_latency\n2.5e30,A,0.5\n");
+  DataCube cube({t}, "date", {"model_.*"}, {"time_.*"});
+  EXPECT_THROW(cube.load(), std::invalid_argument);
+  Table t2 = read_csv_string("date,model_name,time_latency\n0225-01-01,A,0.5\n");
+  DataCube cube2({t2}, "date", {"model_.*"}, {"time_.*"});
+  EXPECT_THROW(cube2.load(), std::invalid_argument);
 }
 
 TEST(DataCube, View) {

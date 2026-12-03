@@ -13,6 +13,12 @@
 [![Style](https://github.com/xadupre/data-cube/actions/workflows/style.yml/badge.svg)](https://github.com/xadupre/data-cube/actions/workflows/style.yml)
 [![clang-format](https://github.com/xadupre/data-cube/actions/workflows/clang_format.yml/badge.svg)](https://github.com/xadupre/data-cube/actions/workflows/clang_format.yml)
 [![Spelling](https://github.com/xadupre/data-cube/actions/workflows/spelling.yml/badge.svg)](https://github.com/xadupre/data-cube/actions/workflows/spelling.yml)
+[![fuzz](https://github.com/xadupre/data-cube/actions/workflows/cq_fuzz.yml/badge.svg)](https://github.com/xadupre/data-cube/actions/workflows/cq_fuzz.yml)
+[![asan-ubsan](https://github.com/xadupre/data-cube/actions/workflows/cq_asan_ubsan.yml/badge.svg)](https://github.com/xadupre/data-cube/actions/workflows/cq_asan_ubsan.yml)
+[![hardening](https://github.com/xadupre/data-cube/actions/workflows/cq_hardening.yml/badge.svg)](https://github.com/xadupre/data-cube/actions/workflows/cq_hardening.yml)
+[![pixi](https://github.com/xadupre/data-cube/actions/workflows/cq_pixi.yml/badge.svg)](https://github.com/xadupre/data-cube/actions/workflows/cq_pixi.yml)
+[![SBOM](https://github.com/xadupre/data-cube/actions/workflows/cq_sbom.yml/badge.svg)](https://github.com/xadupre/data-cube/actions/workflows/cq_sbom.yml)
+[![OpenSSF Scorecard](https://github.com/xadupre/data-cube/actions/workflows/cq_scorecard.yml/badge.svg)](https://github.com/xadupre/data-cube/actions/workflows/cq_scorecard.yml)
 
 `data-cube` processes logs coming from experiments and builds pivot views.
 It is implemented in C++ and exposed to Python with
@@ -54,12 +60,22 @@ cmake --install build/cpp
 Standalone C++ examples are in `examples`, `bash examples/build.sh` installs
 the library, then builds and runs all of them.
 
+With [pixi](https://pixi.sh):
+
+```bash
+pixi run -e dev build
+pixi run -e dev test
+```
+
+On macOS, Pixi uses the system Apple Clang and requires Xcode Command Line Tools.
+
 ## Organisation
 
 - `data_cube/cube_core`: C++ library (columns, tables, CSV reader, frames, `DataCube`),
 - `data_cube/cube_py`: nanobind extension `_cubepy`,
 - `data_cube/*.py`: Python API (pandas in, pandas out), Excel export,
 - `examples`: standalone C++ examples,
+- `fuzz`: libFuzzer harnesses,
 - `unittests/cc`, `unittests/python`: unit tests,
 - `docs`: Sphinx documentation (Python API + C++ API with Doxygen/breathe).
 

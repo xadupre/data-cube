@@ -1,0 +1,131 @@
+name: acq - fuzz
+
+on:
+  pull_request:
+    paths:
+      - "fuzz/**"
+      - "data_cube/cube_core/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/cq_fuzz.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "fuzz/**"
+      - "data_cube/cube_core/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/cq_fuzz.yml"
+  schedule:
+    # Run daily at 06:00 UTC, skipped if no commit landed in the last 24 hours.
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check_recent_commit:
+    name: check recent commit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      should_run: ${{ steps.decide.outputs.should_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - id: decide
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "Trigger is ${{ github.event_name }}; running unconditionally."
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # On scheduled runs, only proceed when a commit was made on the
+          # default branch within the last 24 hours.
+          recent=$(git log -1 --since='24 hours ago' --format=%H || true)
+          if [ -n "$recent" ]; then
+            echo "Recent commit found: $recent"
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No commit in the last 24 hours; skipping."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  fuzz_smoke:
+    name: fuzz smoke (ubuntu-latest, clang+libFuzzer)
+    needs: check_recent_commit
+    if: needs.check_recent_commit.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # libstdc++ is not instrumented for container-overflow checks.
+      ASAN_OPTIONS: detect_leaks=1:symbolize=1:detect_stack_use_after_return=true:strict_init_order=true:detect_odr_violation=1:detect_container_overflow=0:check_initialization_order=true:alloc_dealloc_mismatch=1:abort_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:abort_on_error=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Clang
+        run: sudo apt-get install -y clang llvm ninja-build
+
+      - name: Install CMake
+        run: python -m pip install "cmake>=3.26"
+
+      - name: Configure fuzz build (Clang + libFuzzer + ASan + UBSan)
+        env:
+          CC: clang
+          CXX: clang++
+          # Instruments the library as well as the harnesses.
+          CXXFLAGS: -fno-omit-frame-pointer -fsanitize=address,undefined
+          LDFLAGS: -fsanitize=address,undefined
+        run: |
+          cmake -S . -B build-fuzz -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DDATA_CUBE_BUILD_FUZZERS=ON \
+            -DDATA_CUBE_FUZZER_SANITIZERS=address,undefined \
+            -DDATA_CUBE_BUILD_PYTHON=OFF \
+            -DDATA_CUBE_INSTALL=OFF
+
+      - name: Build fuzz harnesses
+        run: cmake --build build-fuzz --parallel
+
+      - name: Generate seed corpora
+        run: |
+          mkdir -p crashes
+          ./build-fuzz/make_seed_corpus seeds/read_csv seeds/timestamp seeds/data_cube
+
+      - name: Run fuzzers (smoke)
+        run: |
+          for name in read_csv timestamp data_cube; do
+            echo "::group::fuzz_$name"
+            ./build-fuzz/fuzz_$name seeds/$name -max_total_time=120 -timeout=25 \
+              -artifact_prefix=crashes/$name-
+            echo "::endgroup::"
+          done
+
+      - name: Print backtraces for crashes
+        if: failure()
+        run: |
+          for crash in crashes/*; do
+            [ -f "$crash" ] || continue
+            name=$(basename "$crash" | cut -d- -f1)
+            echo "::group::$crash"
+            "./build-fuzz/fuzz_$name" "$crash" || true
+            echo "::endgroup::"
+          done
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fuzz-crashes
+          path: crashes/
+          if-no-files-found: ignore

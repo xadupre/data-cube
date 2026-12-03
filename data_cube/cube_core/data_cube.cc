@@ -90,9 +90,15 @@ Column to_datetime(const Column &c, const std::string &name) {
     std::vector<int64_t> ns(c.size(), 0);
     std::vector<uint8_t> valid(c.size(), 0);
     for (size_t i = 0; i < c.size(); ++i) {
-      if (std::isnan(c.double_at(i)))
+      const double v = c.double_at(i);
+      if (std::isnan(v))
         continue;
-      ns[i] = static_cast<int64_t>(c.double_at(i));
+      // 2^63, the conversion of a double outside [-2^63, 2^63) is undefined.
+      constexpr double bound = 9223372036854775808.0;
+      if (!(v >= -bound && v < bound))
+        throw std::invalid_argument("Unable to convert " + format_double(v) + " in column '" +
+                                    name + "' into a date.");
+      ns[i] = static_cast<int64_t>(v);
       valid[i] = 1;
     }
     return Column::from_timestamps(std::move(ns), std::move(valid));

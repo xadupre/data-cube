@@ -20,6 +20,8 @@ The repository follows the same organisation as
     unittests/
         cc/             C++ unit tests (googletest)
         python/         Python unit tests
+    examples/           standalone C++ examples
+    fuzz/               libFuzzer harnesses
 
 Data model
 ++++++++++
@@ -55,3 +57,23 @@ optional fix of keys changing over time, optional aggregation over ``key_agg``,
 removal of keys with a unique value, ordering of column levels, removal of rows
 with only missing values, pivot (``key_index`` gives the rows, the other keys give
 the columns, the first column level is ``METRICS``), and finally the sort of both axes.
+
+Quality checks
+++++++++++++++
+
+Besides the unit tests (``ci_core.yml``), the following workflows run daily
+when a commit landed on ``main`` during the last 24 hours, or on demand:
+
+* ``cq_fuzz.yml``: builds the libFuzzer harnesses of folder ``fuzz`` with Clang,
+  AddressSanitizer and UndefinedBehaviorSanitizer, and runs every one of them
+  (also on every pull request modifying the C++ library),
+* ``cq_asan_ubsan.yml``: C++ and Python unit tests on a build instrumented with
+  AddressSanitizer and UndefinedBehaviorSanitizer,
+* ``cq_hardening.yml``: unit tests with the OpenSSF compiler hardening flags
+  (``-DDATA_CUBE_HARDENING=ON``) on Linux (gcc, clang), macOS and Windows,
+* ``cq_pixi.yml``: builds and tests in the `pixi <https://pixi.sh>`_ environment
+  defined by ``pixi.toml``,
+* ``cq_sbom.yml``: validates the CycloneDX software bill of materials ``sbom.cdx.json``,
+* ``cq_scorecard.yml``: `OpenSSF Scorecard <https://scorecard.dev>`_ analysis (weekly).
+
+Dependabot updates the GitHub actions and the Python dependencies every month.
