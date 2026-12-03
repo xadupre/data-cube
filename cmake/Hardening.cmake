@@ -33,11 +33,14 @@ if(MSVC)
     _data_cube_add_link_flag(${flag})
   endforeach()
 else()
-  foreach(flag IN ITEMS -fstack-protector-strong -fstack-clash-protection
-                        -fno-delete-null-pointer-checks -fno-strict-overflow
+  foreach(flag IN ITEMS -fstack-protector-strong -fno-delete-null-pointer-checks
+                        -fno-strict-overflow
                         -fno-strict-aliasing -ftrivial-auto-var-init=zero)
     _data_cube_add_compile_flag(${flag})
   endforeach()
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    _data_cube_add_compile_flag(-fstack-clash-protection)
+  endif()
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     _data_cube_add_compile_flag(-fcf-protection=full)
   elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
