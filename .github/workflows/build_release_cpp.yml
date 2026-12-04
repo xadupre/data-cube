@@ -41,7 +41,7 @@ jobs:
             archive_ext: zip
           - artifact_suffix: macos-universal2
             runs-on: macos-latest
-            # std::from_chars/std::to_chars for doubles require macOS >= 13.3.
+            # Floating-point std::to_chars requires macOS >= 13.3.
             cmake_extra: "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
             archive_ext: tar.gz
     steps:
