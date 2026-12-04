@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "data-cube"
-version = "0.1.0"
+version = "0.1.1"
 description = "Processes logs coming from experiments and builds pivot views, implemented in C++."
 readme = "README.md"
 license = "MIT"
