@@ -139,7 +139,7 @@ class BuildExt(Command):
 
 setup(
     name="data-cube",
-    version="0.1.0",
+    version="0.1.1",
     packages=["data_cube", "data_cube.cube_py"],
     distclass=NoConfigDistribution,
     cmdclass={"build_ext": BuildExt},

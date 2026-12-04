@@ -3,7 +3,7 @@ data-cube processes logs coming from experiments and builds pivot views,
 the computation is implemented in C++.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 from .cube_py._cubepy import (
     Column,
