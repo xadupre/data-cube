@@ -1,0 +1,2 @@
+# Compile with uv pip compile --generate-hashes --universal --python-version 3.12.
+check-jsonschema

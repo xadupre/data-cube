@@ -1,0 +1,9 @@
+# Compile with uv pip compile --generate-hashes --universal --python-version 3.12.
+cmake>=3.26
+nanobind>=2.4
+numpy>=2.0
+pandas>=2.2
+setuptools
+openpyxl
+matplotlib
+pytest
