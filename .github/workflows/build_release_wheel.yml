@@ -71,7 +71,7 @@ jobs:
           CIBW_BEFORE_BUILD_LINUX: rm -rf "{project}/build"
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
           CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
-          # std::from_chars/std::to_chars for doubles require macOS >= 13.3.
+          # Floating-point std::to_chars requires macOS >= 13.3.
           MACOSX_DEPLOYMENT_TARGET: "13.3"
           CIBW_ENVIRONMENT: >
             CMAKE_BUILD_PARALLEL_LEVEL=${{ steps.cpu_count.outputs.count }}

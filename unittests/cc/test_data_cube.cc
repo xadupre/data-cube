@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "cube_core/data_cube.h"
@@ -50,6 +52,26 @@ Table historical() {
 }
 
 } // namespace
+
+TEST(Value, ParseDouble) {
+  double value = 0;
+  ASSERT_TRUE(parse_double(" \t+1.25e-2\n", &value));
+  EXPECT_DOUBLE_EQ(0.0125, value);
+  ASSERT_TRUE(parse_double("-0", &value));
+  EXPECT_EQ(0.0, value);
+  EXPECT_TRUE(std::signbit(value));
+  ASSERT_TRUE(parse_double("5e-324", &value));
+  EXPECT_EQ(std::numeric_limits<double>::denorm_min(), value);
+  ASSERT_TRUE(parse_double("-inf", &value));
+  EXPECT_EQ(-std::numeric_limits<double>::infinity(), value);
+  ASSERT_TRUE(parse_double("NaN", &value));
+  EXPECT_TRUE(std::isnan(value));
+  for (const char *text :
+       {"", "--1", "++1", "+ 1", "\v1", "-0x1p0", "1,5", "1e", "1.5x", "1e999", "1e-999"}) {
+    EXPECT_FALSE(parse_double(text, &value)) << text;
+  }
+  EXPECT_FALSE(parse_double(std::string_view("1\0x", 3), &value));
+}
 
 TEST(Value, ParseTimestamp) {
   int64_t a, b, c;

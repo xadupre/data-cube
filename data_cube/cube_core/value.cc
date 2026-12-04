@@ -9,6 +9,14 @@
 #include <cstdio>
 #include <limits>
 
+#ifdef __APPLE__
+#include <cerrno>
+#include <cstdlib>
+#include <memory>
+#include <type_traits>
+#include <xlocale.h>
+#endif
+
 namespace data_cube {
 
 namespace {
@@ -172,8 +180,31 @@ bool parse_double(std::string_view text, double *value) {
     text.remove_prefix(1);
   if (text.empty())
     return false;
+#ifdef __APPLE__
+  // libc++'s floating-point from_chars requires macOS 26, unlike to_chars.
+  // Use the C numeric locale without changing the caller's locale.
+  const std::string_view magnitude = text.front() == '-' ? text.substr(1) : text;
+  if (text.find_first_of("+ \t\r\n\v\f") == 0 || magnitude.starts_with("0x") ||
+      magnitude.starts_with("0X"))
+    return false;
+  static const std::unique_ptr<std::remove_pointer_t<locale_t>, decltype(&freelocale)>
+      numeric_locale(newlocale(LC_NUMERIC_MASK, "C", nullptr), freelocale);
+  if (!numeric_locale)
+    return false;
+  const std::string buffer(text);
+  char *end = nullptr;
+  errno = 0;
+  const double parsed = strtod_l(buffer.c_str(), &end, numeric_locale.get());
+  // A representable subnormal may set ERANGE; reject only overflow or rounding to zero.
+  if (end == buffer.c_str() || end != buffer.c_str() + buffer.size() ||
+      (errno == ERANGE && (parsed == 0.0 || std::isinf(parsed))))
+    return false;
+  *value = parsed;
+  return true;
+#else
   auto res = std::from_chars(text.data(), text.data() + text.size(), *value);
   return res.ec == std::errc() && res.ptr == text.data() + text.size();
+#endif
 }
 
 bool parse_int64(std::string_view text, int64_t *value) {

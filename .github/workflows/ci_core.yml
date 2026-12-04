@@ -75,6 +75,9 @@ jobs:
         run: python -m pip install "cmake>=3.26"
       - name: Build, test, install and consume the C++ library
         shell: bash
+        env:
+          # Exercise the same minimum macOS version as the release build.
+          MACOSX_DEPLOYMENT_TARGET: ${{ runner.os == 'macOS' && '13.3' || '' }}
         run: |
           prefix="$RUNNER_TEMP/data-cube-cpp"
           cmake -S . -B build/cpp -DCMAKE_BUILD_TYPE=Release -DDATA_CUBE_BUILD_PYTHON=OFF \
