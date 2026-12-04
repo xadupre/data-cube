@@ -21,7 +21,7 @@ to Python with `nanobind <https://github.com/wjakob/nanobind>`_. Inputs and outp
 The C++ library can also be used directly without Python.
 
 .. toctree::
-    :maxdepth: 2
+    :maxdepth: 1
 
     getting_started
     design
