@@ -49,6 +49,11 @@ python setup.py build_ext --inplace --cpp-tests  # also builds and runs the C++ 
 PYTHONPATH=. python -m pytest unittests/python
 ```
 
+The [coverage workflow](https://github.com/xadupre/data-cube/actions/workflows/cq_coverage.yml)
+checks the default branch every Monday at 06:35 UTC and runs the C++ and Python coverage tests
+only when there is a new commit since the last successful report. You can also run it manually.
+See the run summary for coverage totals or download the `coverage-reports-*` artifact for HTML reports.
+
 The C++ library alone (`data_cube::lib_data_cube`):
 
 ```bash
