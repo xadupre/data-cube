@@ -148,6 +148,9 @@ TEST(ColumnBlock, TemporalStandardDeviationIsPermutationStable) {
 
 TEST(ColumnBlock, DurationStorage) {
   auto column = ColumnBlock::from_durations({-5, 0, -5}, {1, 0, 1});
+  EXPECT_EQ(1u, column.null_count());
+  EXPECT_EQ((std::vector<uint8_t>{1, 0, 1}),
+            (std::vector<uint8_t>(column.valid().begin(), column.valid().end())));
   Table table;
   table.add_column("a", column);
   table.add_column("b", column);
@@ -162,6 +165,35 @@ TEST(ColumnBlock, DurationStorage) {
   EXPECT_TRUE(combined.is_null(4));
   EXPECT_EQ(Value(Duration{-5}),
             combined.cast(ColumnType::String).cast(ColumnType::Duration).get(0));
+}
+
+TEST(ColumnBlock, StringDictionaryTemporalConversions) {
+  const auto durations = ColumnBlock::from_durations({-5, 0, -5, 2}, {1, 0, 1, 1});
+  const auto encoded = durations.cast(ColumnType::String);
+  EXPECT_EQ(2u, encoded.string_dictionary_size());
+  EXPECT_TRUE(encoded.is_null(1));
+  const auto decoded = encoded.cast(ColumnType::Duration);
+  EXPECT_EQ(Value(Duration{-5}), decoded.get(0));
+  EXPECT_TRUE(decoded.is_null(1));
+  EXPECT_EQ(Value(Duration{-5}), decoded.get(2));
+  EXPECT_EQ(Value(Duration{2}), decoded.get(3));
+
+  const auto strings = ColumnBlock::from_strings({"2", "2ns", "invalid"}, {1, 1, 0});
+  const auto parsed = strings.cast(ColumnType::Duration);
+  EXPECT_EQ(Value(Duration{2}), parsed.get(0));
+  EXPECT_EQ(Value(Duration{2}), parsed.get(1));
+  EXPECT_TRUE(parsed.is_null(2));
+  EXPECT_THROW(ColumnBlock::from_strings({"2nss"}).cast(ColumnType::Duration),
+               std::invalid_argument);
+
+  constexpr int64_t base = 1'735'689'600'000'000'000;
+  const auto timestamps = ColumnBlock::from_timestamps({base, 0, base}, {1, 0, 1});
+  const auto dates = timestamps.cast(ColumnType::String);
+  EXPECT_EQ(1u, dates.string_dictionary_size());
+  const auto restored = dates.cast(ColumnType::DateTime);
+  EXPECT_EQ(Value(Timestamp{base}), restored.get(0));
+  EXPECT_TRUE(restored.is_null(1));
+  EXPECT_EQ(Value(Timestamp{base}), restored.get(2));
 }
 
 TEST(ColumnBlock, Promotion) {
@@ -183,6 +215,68 @@ TEST(ColumnBlock, Factorize) {
   std::vector<int64_t> codes;
   EXPECT_EQ(3u, c.factorize(&codes));
   EXPECT_EQ((std::vector<int64_t>{0, 1, 2, 0, 2}), codes);
+}
+
+TEST(ColumnBlock, StringDictionaryAndSnapshots) {
+  ColumnBlock block = ColumnBlock::from_strings({"z", "masked", "z", ""}, {1, 0, 1, 1});
+  EXPECT_EQ(2u, block.string_dictionary_size());
+  EXPECT_EQ((std::vector<int32_t>{0, -1, 0, 1}),
+            (std::vector<int32_t>(block.string_codes().begin(), block.string_codes().end())));
+  EXPECT_TRUE(block.valid().empty());
+  EXPECT_EQ(1u, block.null_count());
+  EXPECT_TRUE(block.is_null(1));
+  EXPECT_FALSE(block.is_null(3));
+  EXPECT_GT(block.compare(0, 3), 0);
+  EXPECT_THROW(ColumnBlock::from_strings({"z"}, {1, 0}), std::invalid_argument);
+
+  block.add_column(ColumnBlock::from_strings({"a", "z", "a", ""}));
+  EXPECT_EQ(3u, block.string_dictionary_size());
+  ColumnBlock view = block.column(1);
+  EXPECT_EQ(block.string_codes().data() + 4, view.string_codes().data());
+  EXPECT_EQ(block.string_codes()[0], view.string_codes()[1]);
+  std::vector<int64_t> groups;
+  EXPECT_EQ(3u, view.factorize(&groups));
+  EXPECT_EQ((std::vector<int64_t>{0, 1, 0, 2}), groups);
+  view.set(1, std::monostate{});
+  view.push_back(std::string("new"));
+  EXPECT_TRUE(view.is_null(1));
+  EXPECT_EQ("new", view.string_at(4));
+  EXPECT_EQ("z", block.column(1).string_at(1));
+  EXPECT_EQ(3u, block.string_dictionary_size());
+
+  ColumnBlock taken = block.take({1, 0, 1});
+  EXPECT_EQ(2u, taken.string_dictionary_size());
+  EXPECT_TRUE(taken.is_null(0, 0));
+  EXPECT_EQ((std::vector<std::string>{"z", "a", "z"}), strings(taken.column(1)));
+
+  ColumnBlock replacement = ColumnBlock::from_strings({"z", "b", "z", "b"});
+  block.replace_column(1, replacement);
+  block.drop_column(0);
+  EXPECT_EQ((std::vector<std::string>{"z", "b", "z", "b"}), strings(block));
+  block.append(ColumnBlock::from_strings({"b", "z", "masked"}, {1, 1, 0}));
+  EXPECT_EQ("b", block.string_at(4));
+  EXPECT_EQ("z", block.string_at(5));
+  EXPECT_EQ(-1, block.string_codes()[6]);
+  block.append(block);
+  EXPECT_EQ(14u, block.num_rows());
+  EXPECT_EQ("b", block.string_at(11));
+  EXPECT_TRUE(block.is_null(13));
+
+  ColumnBlock numbers = ColumnBlock::from_int64({12, 0, 12}, {1, 0, 1});
+  ColumnBlock encoded = numbers.cast(ColumnType::String);
+  EXPECT_EQ(1u, encoded.string_dictionary_size());
+  EXPECT_TRUE(encoded.strings_are_numbers());
+  EXPECT_EQ(12, encoded.cast(ColumnType::Int64).int_at(2));
+  EXPECT_TRUE(encoded.cast(ColumnType::Float64).is_null(1));
+}
+
+TEST(ColumnBlock, StringDictionaryCompactsAfterOverwrites) {
+  ColumnBlock block = ColumnBlock::from_strings({"keep", "replace"});
+  for (int i = 0; i < 200; ++i)
+    block.set(1, std::to_string(i));
+  EXPECT_LT(block.string_dictionary_size(), 200u);
+  EXPECT_EQ("keep", block.string_at(0));
+  EXPECT_EQ("199", block.string_at(1));
 }
 
 TEST(ColumnBlock, ColumnMajorAndCopyOnWrite) {
@@ -417,7 +511,7 @@ TEST(Table, ConsolidateColumnViews) {
 
 TEST(Table, TypedBlocksAndLogicalOrder) {
   Table t;
-  t.add_column("s", ColumnBlock::from_strings({"a", "b"}));
+  t.add_column("s", ColumnBlock::from_strings({"c", "b"}));
   t.add_column("i", ColumnBlock::from_int64({1, 2}));
   t.add_column("f", ColumnBlock::from_doubles({1.5, 2.5}));
   t.add_column("s2", ColumnBlock::from_strings({"c", "d"}, {1, 0}));
@@ -443,12 +537,11 @@ TEST(Table, TypedBlocksAndLogicalOrder) {
             (std::vector<uint8_t>(ints.valid().begin(), ints.valid().end())));
   EXPECT_EQ(ints.ints().data() + 2, t.column("i2").ints().data());
   const auto &strings_block = t.blocks(ColumnType::String)[0];
-  EXPECT_EQ(
-      (std::vector<std::string>{"a", "b", "c", "d"}),
-      (std::vector<std::string>(strings_block.strings().begin(), strings_block.strings().end())));
-  EXPECT_EQ((std::vector<uint8_t>{1, 1, 1, 0}),
-            (std::vector<uint8_t>(strings_block.valid().begin(), strings_block.valid().end())));
-  EXPECT_EQ(strings_block.strings().data() + 2, t.column("s2").strings().data());
+  const auto codes = strings_block.string_codes();
+  EXPECT_EQ(2u, strings_block.string_dictionary_size());
+  EXPECT_EQ((std::vector<int32_t>{0, 1, 0, -1}),
+            (std::vector<int32_t>(codes.begin(), codes.end())));
+  EXPECT_EQ(codes.data() + 2, t.column("s2").string_codes().data());
   const auto &timestamps = t.blocks(ColumnType::DateTime)[0];
   EXPECT_EQ((std::vector<int64_t>{10, 20, 30, 40}),
             (std::vector<int64_t>(timestamps.ints().begin(), timestamps.ints().end())));
