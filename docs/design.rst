@@ -29,10 +29,16 @@ Data model
 A :cpp:class:`data_cube::ColumnBlock` stores multiple columns of the same type:
 ``int64``, ``float64``, ``string`` or ``datetime`` (nanoseconds since the epoch).
 Values are contiguous in column-major order, at offset
-``column * num_rows + row``. Floats use NaN as missing values; the other types
-have a contiguous validity mask with the same layout. A value that does not fit
-promotes the entire block (``int64`` + ``float64`` gives ``float64``, anything
-with a string gives a string).
+``column * num_rows + row``. Floats use NaN as missing values; integers and
+timestamps have a contiguous validity mask with the same layout. String
+columns store ``int32_t`` codes into a dictionary of unique strings shared by
+all columns in the block. Code ``-1`` marks a missing value, distinct from a
+valid empty string. Codes are local to their backing block and are remapped
+when copying values between dictionaries. In C++, use ``string_codes()`` for
+raw storage and ``get()`` or ``string_at()`` for decoded values.
+
+A value that does not fit promotes the entire block (``int64`` + ``float64``
+gives ``float64``, anything with a string gives a string).
 
 A :cpp:class:`data_cube::Table` holds one or more blocks per type. Adding a block
 shares its storage instead of copying its values. A separate index preserves

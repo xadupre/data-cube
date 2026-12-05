@@ -27,7 +27,7 @@ struct Timestamp {
 enum class ColumnType : uint8_t {
   Int64 = 0,    ///< signed 64-bit integers with a validity mask
   Float64 = 1,  ///< doubles, missing values are NaN
-  String = 2,   ///< UTF-8 strings with a validity mask
+  String = 2,   ///< Dictionary-encoded UTF-8 strings (-1 means missing)
   DateTime = 3, ///< timestamps (nanoseconds) with a validity mask
 };
 
