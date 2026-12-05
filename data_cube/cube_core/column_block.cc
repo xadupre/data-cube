@@ -114,6 +114,7 @@ ColumnBlock::ColumnBlock(ColumnType type, size_t num_rows, size_t num_columns)
     break;
   case ColumnType::Int64:
   case ColumnType::DateTime:
+  case ColumnType::Duration:
     storage_->ints.assign(n, 0);
     storage_->valid.assign(n, 0);
     break;
@@ -158,6 +159,12 @@ ColumnBlock ColumnBlock::from_timestamps(std::vector<int64_t> ns, std::vector<ui
   return c;
 }
 
+ColumnBlock ColumnBlock::from_durations(std::vector<int64_t> ns, std::vector<uint8_t> valid) {
+  ColumnBlock c = from_int64(std::move(ns), std::move(valid));
+  c.type_ = ColumnType::Duration;
+  return c;
+}
+
 ColumnType ColumnBlock::type_of(const Value &value) {
   if (std::holds_alternative<int64_t>(value))
     return ColumnType::Int64;
@@ -167,6 +174,8 @@ ColumnType ColumnBlock::type_of(const Value &value) {
     return ColumnType::String;
   if (std::holds_alternative<Timestamp>(value))
     return ColumnType::DateTime;
+  if (std::holds_alternative<Duration>(value))
+    return ColumnType::Duration;
   return ColumnType::Int64;
 }
 
@@ -222,7 +231,7 @@ std::span<const double> ColumnBlock::doubles() const {
 }
 
 std::span<const int64_t> ColumnBlock::ints() const {
-  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime)
+  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime && type_ != ColumnType::Duration)
     return {};
   return std::span<const int64_t>(storage_->ints).subspan(offset_, num_rows_ * num_columns_);
 }
@@ -237,7 +246,7 @@ std::span<const int32_t> ColumnBlock::string_codes() const {
 size_t ColumnBlock::string_dictionary_size() const { return storage_->strings_by_code.size(); }
 
 std::span<const uint8_t> ColumnBlock::valid() const {
-  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime)
+  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime && type_ != ColumnType::Duration)
     return {};
   return std::span<const uint8_t>(storage_->valid).subspan(offset_, num_rows_ * num_columns_);
 }
@@ -250,6 +259,7 @@ void ColumnBlock::detach() {
     break;
   case ColumnType::Int64:
   case ColumnType::DateTime:
+  case ColumnType::Duration:
     storage_size = storage_->ints.size();
     break;
   case ColumnType::String:
@@ -331,6 +341,8 @@ Value ColumnBlock::get(size_t row, size_t column) const {
     return storage_->string_for(storage_->string_codes[i]);
   case ColumnType::DateTime:
     return Timestamp{storage_->ints[i]};
+  case ColumnType::Duration:
+    return Duration{storage_->ints[i]};
   }
   throw std::logic_error("Invalid ColumnBlock type.");
 }
@@ -359,9 +371,15 @@ const std::string &ColumnBlock::string_at(size_t row) const {
 
 int64_t ColumnBlock::int_at(size_t row) const {
   require_single_column();
-  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime)
-    throw std::invalid_argument("int_at requires an Int64 or DateTime block.");
+  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime && type_ != ColumnType::Duration)
+    throw std::invalid_argument("int_at requires an Int64, DateTime or Duration block.");
   return storage_->ints[index_of(row, 0)];
+}
+
+Timestamp ColumnBlock::timestamp_at(size_t row) const {
+  if (type_ != ColumnType::DateTime || is_null(row))
+    throw std::invalid_argument("timestamp_at requires a valid DateTime cell.");
+  return Timestamp{int_at(row)};
 }
 
 double ColumnBlock::double_at(size_t row) const {
@@ -411,9 +429,12 @@ void ColumnBlock::push_back(const Value &value) {
     storage_->valid.push_back(null ? 0 : 1);
     break;
   case ColumnType::DateTime:
+  case ColumnType::Duration:
     reserve_for(storage_->ints, new_size);
     reserve_for(storage_->valid, new_size);
-    storage_->ints.push_back(null ? 0 : std::get<Timestamp>(value).ns);
+    storage_->ints.push_back(null                            ? 0
+                             : type_ == ColumnType::DateTime ? std::get<Timestamp>(value).ns()
+                                                             : std::get<Duration>(value).ns());
     storage_->valid.push_back(null ? 0 : 1);
     break;
   case ColumnType::String:
@@ -443,7 +464,10 @@ void ColumnBlock::set(size_t row, size_t column, const Value &value) {
     storage_->valid[i] = null ? 0 : 1;
     break;
   case ColumnType::DateTime:
-    storage_->ints[i] = null ? 0 : std::get<Timestamp>(value).ns;
+  case ColumnType::Duration:
+    storage_->ints[i] = null                            ? 0
+                        : type_ == ColumnType::DateTime ? std::get<Timestamp>(value).ns()
+                                                        : std::get<Duration>(value).ns();
     storage_->valid[i] = null ? 0 : 1;
     break;
   case ColumnType::String:
@@ -478,7 +502,8 @@ void ColumnBlock::append(const ColumnBlock &other) {
     break;
   }
   case ColumnType::Int64:
-  case ColumnType::DateTime: {
+  case ColumnType::DateTime:
+  case ColumnType::Duration: {
     const auto values = src.ints();
     const auto valid = src.valid();
     reserve_for(storage_->ints, new_size);
@@ -521,7 +546,8 @@ void ColumnBlock::add_column(const ColumnBlock &column) {
     break;
   }
   case ColumnType::Int64:
-  case ColumnType::DateTime: {
+  case ColumnType::DateTime:
+  case ColumnType::Duration: {
     const auto values = src.ints();
     const auto valid = src.valid();
     reserve_for(storage_->ints, new_size);
@@ -559,7 +585,8 @@ void ColumnBlock::replace_column(size_t index, const ColumnBlock &column) {
     break;
   }
   case ColumnType::Int64:
-  case ColumnType::DateTime: {
+  case ColumnType::DateTime:
+  case ColumnType::Duration: {
     const auto values = src.ints();
     const auto valid = src.valid();
     std::copy(values.begin(), values.end(), storage_->ints.begin() + offset);
@@ -593,6 +620,7 @@ void ColumnBlock::drop_column(size_t index) {
     break;
   case ColumnType::Int64:
   case ColumnType::DateTime:
+  case ColumnType::Duration:
     if (index + 1 != num_columns_) {
       std::move(storage_->ints.begin() + last, storage_->ints.end(), storage_->ints.begin() + dst);
       std::move(storage_->valid.begin() + last, storage_->valid.end(),
@@ -636,7 +664,8 @@ ColumnBlock ColumnBlock::merge(const std::vector<ColumnBlock> &blocks) {
         break;
       }
       case ColumnType::Int64:
-      case ColumnType::DateTime: {
+      case ColumnType::DateTime:
+      case ColumnType::Duration: {
         const auto values = block.ints();
         const auto mask = block.valid();
         std::copy(values.begin(), values.end(), result.storage_->ints.begin() + offset);
@@ -670,6 +699,7 @@ ColumnBlock ColumnBlock::take(const std::vector<size_t> &rows) const {
         break;
       case ColumnType::Int64:
       case ColumnType::DateTime:
+      case ColumnType::Duration:
         result.storage_->ints[dst] = storage_->ints[src];
         result.storage_->valid[dst] = storage_->valid[src];
         break;
@@ -712,10 +742,14 @@ ColumnBlock ColumnBlock::cast(ColumnType type) const {
         break;
       case ColumnType::Int64:
       case ColumnType::DateTime:
+      case ColumnType::Duration:
         if (type_ == ColumnType::String) {
           const auto &str = storage_->string_for(storage_->string_codes[src]);
           int64_t v;
-          if (type == ColumnType::DateTime ? !parse_timestamp(str, &v) : !parse_int64(str, &v))
+          std::string_view text = str;
+          if (type == ColumnType::Duration && text.ends_with("ns"))
+            text.remove_suffix(2);
+          if (type == ColumnType::DateTime ? !parse_timestamp(text, &v) : !parse_int64(text, &v))
             throw std::invalid_argument("Unable to convert '" + str + "' into " +
                                         std::string(column_type_name(type)) + ".");
           result.storage_->ints[dst] = v;
@@ -750,6 +784,7 @@ int ColumnBlock::compare(size_t i, size_t j) const {
                : (storage_->doubles[a] > storage_->doubles[b] ? 1 : 0);
   case ColumnType::Int64:
   case ColumnType::DateTime:
+  case ColumnType::Duration:
     return storage_->ints[a] < storage_->ints[b] ? -1
                                                  : (storage_->ints[a] > storage_->ints[b] ? 1 : 0);
   case ColumnType::String: {
@@ -789,7 +824,8 @@ size_t ColumnBlock::factorize(std::vector<int64_t> *codes) const {
     break;
   }
   case ColumnType::Int64:
-  case ColumnType::DateTime: {
+  case ColumnType::DateTime:
+  case ColumnType::Duration: {
     const auto values = ints();
     const auto mask = valid();
     std::unordered_map<int64_t, int64_t> map;

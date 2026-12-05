@@ -106,7 +106,8 @@ private:
 
   size_t num_rows_ = 0;
   std::vector<std::string> names_;
-  std::array<std::vector<ColumnBlock>, 4> blocks_by_type_;
+  std::array<std::vector<ColumnBlock>, static_cast<size_t>(ColumnType::Duration) + 1>
+      blocks_by_type_;
   std::vector<ColumnLocation> column_order_;
   std::unordered_map<std::string, size_t> positions_;
 };

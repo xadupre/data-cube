@@ -86,7 +86,8 @@ NB_MODULE(_cubepy, m) {
       .value("Int64", ColumnType::Int64)
       .value("Float64", ColumnType::Float64)
       .value("String", ColumnType::String)
-      .value("DateTime", ColumnType::DateTime);
+      .value("DateTime", ColumnType::DateTime)
+      .value("Duration", ColumnType::Duration);
 
   nb::enum_<HighLightKind>(m, "HighLightKind", "Codes to highlight values.")
       .value("NONE", HighLightKind::NONE)
@@ -95,15 +96,32 @@ NB_MODULE(_cubepy, m) {
 
   nb::class_<Timestamp>(m, "Timestamp", "Naive timestamp, nanoseconds since 1970-01-01 00:00:00.")
       .def(nb::init<>())
+      .def(nb::init<int64_t>(), "ns"_a)
+      .def_prop_rw(
+          "ns", &Timestamp::ns, [](Timestamp &t, int64_t ns) { t = Timestamp{ns}; },
+          "Nanoseconds since the epoch.")
       .def(
-          "__init__", [](Timestamp *t, int64_t ns) { new (t) Timestamp{ns}; }, "ns"_a)
-      .def_rw("ns", &Timestamp::ns, "Nanoseconds since the epoch.")
-      .def("__eq__", [](const Timestamp &a, const Timestamp &b) { return a.ns == b.ns; })
-      .def("__lt__", [](const Timestamp &a, const Timestamp &b) { return a.ns < b.ns; })
-      .def("__hash__", [](const Timestamp &a) { return std::hash<int64_t>()(a.ns); })
-      .def("__str__", [](const Timestamp &a) { return format_timestamp(a.ns); })
+          "__eq__", [](const Timestamp &a, const Timestamp &b) { return a == b; },
+          nb::is_operator())
+      .def(
+          "__lt__", [](const Timestamp &a, const Timestamp &b) { return a < b; }, nb::is_operator())
+      .def("__hash__", [](const Timestamp &a) { return std::hash<int64_t>()(a.ns()); })
+      .def("__str__", [](const Timestamp &a) { return format_timestamp(a.ns()); })
       .def("__repr__",
-           [](const Timestamp &a) { return "Timestamp('" + format_timestamp(a.ns) + "')"; });
+           [](const Timestamp &a) { return "Timestamp('" + format_timestamp(a.ns()) + "')"; });
+
+  nb::class_<Duration>(m, "Duration", "Elapsed time in nanoseconds.")
+      .def(nb::init<>())
+      .def(nb::init<int64_t>(), "ns"_a)
+      .def_prop_ro("ns", &Duration::ns)
+      .def(
+          "__eq__", [](const Duration &a, const Duration &b) { return a == b; }, nb::is_operator())
+      .def(
+          "__lt__", [](const Duration &a, const Duration &b) { return a < b; }, nb::is_operator())
+      .def("__hash__", [](const Duration &a) { return std::hash<int64_t>()(a.ns()); })
+      .def("__str__", [](const Duration &a) { return value_to_string(a); })
+      .def("__repr__",
+           [](const Duration &a) { return "Duration(" + std::to_string(a.ns()) + ")"; });
 
   nb::class_<ColumnBlock>(m, "ColumnBlock", "Homogeneous columns in contiguous column-major order.")
       .def(nb::init<>())
@@ -129,6 +147,12 @@ NB_MODULE(_cubepy, m) {
           },
           "ns"_a, "valid"_a = nb::none(),
           "Creates a timestamp column (nanoseconds since the epoch).")
+      .def_static(
+          "from_durations",
+          [](const InputArray<int64_t> &a, const std::optional<InputArray<uint8_t>> &mask) {
+            return ColumnBlock::from_durations(from_array<int64_t>(a), from_mask(mask));
+          },
+          "ns"_a, "valid"_a = nb::none(), "Creates a duration column (nanoseconds).")
       .def_static(
           "from_strings",
           [](const std::vector<std::optional<std::string>> &values) {
@@ -200,13 +224,14 @@ NB_MODULE(_cubepy, m) {
       .def(
           "to_int64",
           [](const ColumnBlock &c) {
-            if (c.type() == ColumnType::Int64 || c.type() == ColumnType::DateTime) {
+            if (c.type() == ColumnType::Int64 || c.type() == ColumnType::DateTime ||
+                c.type() == ColumnType::Duration) {
               const auto values = c.ints();
               return to_array(std::vector<int64_t>(values.begin(), values.end()));
             }
-            throw nb::type_error("to_int64 only works for int64 and datetime columns.");
+            throw nb::type_error("to_int64 only works for int64, datetime and duration columns.");
           },
-          "Returns the flat column-major integer storage (int64 or datetime).")
+          "Returns the flat column-major integer storage (int64, datetime or duration).")
       .def(
           "valid",
           [](const ColumnBlock &c) {

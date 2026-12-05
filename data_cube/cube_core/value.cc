@@ -74,12 +74,12 @@ bool read_number(std::string_view s, size_t *pos, int min_digits, int max_digits
 
 int value_kind(const Value &v) {
   if (is_null(v))
-    return 3;
+    return 4;
   if (std::holds_alternative<int64_t>(v) || std::holds_alternative<double>(v))
     return 0;
   if (std::holds_alternative<std::string>(v))
     return 1;
-  return 2;
+  return std::holds_alternative<Timestamp>(v) ? 2 : 3;
 }
 
 } // namespace
@@ -94,6 +94,8 @@ const char *column_type_name(ColumnType type) {
     return "object";
   case ColumnType::DateTime:
     return "datetime64[ns]";
+  case ColumnType::Duration:
+    return "timedelta64[ns]";
   }
   return "unknown";
 }
@@ -137,7 +139,11 @@ int compare_values(const Value &a, const Value &b) {
     return c < 0 ? -1 : (c > 0 ? 1 : 0);
   }
   case 2: {
-    const int64_t x = std::get<Timestamp>(a).ns, y = std::get<Timestamp>(b).ns;
+    const auto x = std::get<Timestamp>(a), y = std::get<Timestamp>(b);
+    return x < y ? -1 : (x > y ? 1 : 0);
+  }
+  case 3: {
+    const auto x = std::get<Duration>(a), y = std::get<Duration>(b);
     return x < y ? -1 : (x > y ? 1 : 0);
   }
   default:
@@ -169,7 +175,9 @@ std::string value_to_string(const Value &value) {
     return format_double(*d);
   if (const std::string *s = std::get_if<std::string>(&value))
     return *s;
-  return format_timestamp(std::get<Timestamp>(value).ns);
+  if (const auto *t = std::get_if<Timestamp>(&value))
+    return format_timestamp(t->ns());
+  return std::to_string(std::get<Duration>(value).ns()) + "ns";
 }
 
 bool parse_double(std::string_view text, double *value) {

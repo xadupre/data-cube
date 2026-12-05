@@ -27,10 +27,13 @@ Data model
 ++++++++++
 
 A :cpp:class:`data_cube::ColumnBlock` stores multiple columns of the same type:
-``int64``, ``float64``, ``string`` or ``datetime`` (nanoseconds since the epoch).
+``int64``, ``float64``, ``string``, ``datetime`` or ``duration``. Timestamps and
+durations expose C++ chrono time points and elapsed times respectively, backed by
+signed 64-bit nanosecond counts. Python conversions preserve them as
+``datetime64[ns]`` and ``timedelta64[ns]`` rather than converting to numbers.
 Values are contiguous in column-major order, at offset
-``column * num_rows + row``. Floats use NaN as missing values; integers and
-timestamps have a contiguous validity mask with the same layout. String
+``column * num_rows + row``. Floats use NaN as missing values; integers,
+timestamps and durations have a contiguous validity mask with the same layout. String
 columns store ``int32_t`` codes into a dictionary of unique strings shared by
 all columns in the block. Code ``-1`` marks a missing value, distinct from a
 valid empty string. Codes are local to their backing block and are remapped
@@ -53,6 +56,11 @@ Modifying the snapshot does not change the table; replace it with
 ``Table::add_column`` or ``Table::add_block``.
 A :cpp:class:`data_cube::Frame` is the equivalent of a :class:`pandas.DataFrame`
 with a :class:`pandas.MultiIndex` on both axes, every level is stored as a column.
+The cube uses the timestamp type for its time level. Temporal ``min``, ``max``,
+``first``, ``last``, ``mean`` and ``median`` retain the input type; ``std``
+returns a duration. Fractional nanoseconds are truncated toward zero.
+``sum`` is defined for durations (zero for an empty group), not timestamps.
+``count``, ``size`` and ``nunique`` return integer counts as with other types.
 
 Loading
 +++++++

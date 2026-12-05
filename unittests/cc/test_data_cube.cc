@@ -101,6 +101,101 @@ TEST(Value, Compare) {
   EXPECT_EQ("1e-05", format_double(1e-5));
 }
 
+TEST(ColumnBlock, TemporalReductions) {
+  constexpr int64_t base = 1'735'689'600'000'000'000;
+  const auto stamps = ColumnBlock::from_timestamps({base + 4, 0, base + 1}, {1, 0, 1});
+  const std::vector<size_t> rows{0, 1, 2};
+  EXPECT_EQ(Value(Timestamp{base + 1}), aggregate(stamps, rows, "min"));
+  EXPECT_EQ(Value(Timestamp{base + 4}), aggregate(stamps, rows, "max"));
+  EXPECT_EQ(Value(Timestamp{base + 2}), aggregate(stamps, rows, "mean"));
+  EXPECT_EQ(Value(Timestamp{base + 2}), aggregate(stamps, rows, "median"));
+  EXPECT_EQ(Value(Duration{2}), aggregate(stamps, rows, "std"));
+  EXPECT_THROW(aggregate(stamps, rows, "sum"), std::invalid_argument);
+  const auto missing = aggregate_groups(stamps, {{1}}, "mean");
+  EXPECT_EQ(ColumnType::DateTime, missing.type());
+  EXPECT_TRUE(missing.is_null(0));
+
+  const auto elapsed = ColumnBlock::from_durations({-5, 0, 2}, {1, 0, 1});
+  EXPECT_EQ(Value(Duration{-3}), aggregate(elapsed, rows, "sum"));
+  EXPECT_EQ(Value(Duration{-1}), aggregate(elapsed, rows, "mean"));
+  EXPECT_EQ(Value(Duration{-1}), aggregate(elapsed, rows, "median"));
+  EXPECT_EQ(Value(Duration{}), aggregate(elapsed, {1}, "sum"));
+  EXPECT_EQ(Value(int64_t{2}), aggregate(elapsed, rows, "nunique"));
+  EXPECT_LT(compare_values(Duration{0}, std::monostate{}), 0);
+
+  constexpr int64_t top = std::numeric_limits<int64_t>::max();
+  const auto large = ColumnBlock::from_durations({top, top, -top});
+  EXPECT_EQ(Value(Duration{top}), aggregate(large, rows, "sum"));
+  EXPECT_EQ(Value(Duration{top}), aggregate(large, {0, 1}, "mean"));
+  EXPECT_THROW(aggregate(large, {0, 1}, "sum"), std::overflow_error);
+}
+
+TEST(ColumnBlock, TemporalStandardDeviationIsPermutationStable) {
+  const std::vector<std::vector<int64_t>> permutations = {
+      {0, 0, 2, 0}, {0, 2, 0, 0}, {2, 0, 0, 0}, {0, 0, 0, 2}};
+  constexpr int64_t base = 1'735'689'600'000'000'000;
+  for (const auto &values : permutations) {
+    EXPECT_EQ(Value(Duration{1}),
+              aggregate(ColumnBlock::from_durations(values), {0, 1, 2, 3}, "std"));
+    std::vector<int64_t> timestamps;
+    timestamps.reserve(values.size());
+    for (int64_t value : values)
+      timestamps.push_back(base + value);
+    EXPECT_EQ(Value(Duration{1}),
+              aggregate(ColumnBlock::from_timestamps(timestamps), {0, 1, 2, 3}, "std"));
+  }
+}
+
+TEST(ColumnBlock, DurationStorage) {
+  auto column = ColumnBlock::from_durations({-5, 0, -5}, {1, 0, 1});
+  EXPECT_EQ(1u, column.null_count());
+  EXPECT_EQ((std::vector<uint8_t>{1, 0, 1}),
+            (std::vector<uint8_t>(column.valid().begin(), column.valid().end())));
+  Table table;
+  table.add_column("a", column);
+  table.add_column("b", column);
+  table.consolidate();
+  ASSERT_EQ(1u, table.blocks(ColumnType::Duration).size());
+  EXPECT_EQ(2u, table.blocks(ColumnType::Duration).front().num_columns());
+  column.set(0, Duration{4});
+  EXPECT_EQ(Value(Duration{-5}), table.column("a").get(0));
+  const auto combined = Table::concat({table, table}).column("a");
+  EXPECT_EQ(ColumnType::Duration, combined.type());
+  EXPECT_EQ(Value(Duration{-5}), combined.get(3));
+  EXPECT_TRUE(combined.is_null(4));
+  EXPECT_EQ(Value(Duration{-5}),
+            combined.cast(ColumnType::String).cast(ColumnType::Duration).get(0));
+}
+
+TEST(ColumnBlock, StringDictionaryTemporalConversions) {
+  const auto durations = ColumnBlock::from_durations({-5, 0, -5, 2}, {1, 0, 1, 1});
+  const auto encoded = durations.cast(ColumnType::String);
+  EXPECT_EQ(2u, encoded.string_dictionary_size());
+  EXPECT_TRUE(encoded.is_null(1));
+  const auto decoded = encoded.cast(ColumnType::Duration);
+  EXPECT_EQ(Value(Duration{-5}), decoded.get(0));
+  EXPECT_TRUE(decoded.is_null(1));
+  EXPECT_EQ(Value(Duration{-5}), decoded.get(2));
+  EXPECT_EQ(Value(Duration{2}), decoded.get(3));
+
+  const auto strings = ColumnBlock::from_strings({"2", "2ns", "invalid"}, {1, 1, 0});
+  const auto parsed = strings.cast(ColumnType::Duration);
+  EXPECT_EQ(Value(Duration{2}), parsed.get(0));
+  EXPECT_EQ(Value(Duration{2}), parsed.get(1));
+  EXPECT_TRUE(parsed.is_null(2));
+  EXPECT_THROW(ColumnBlock::from_strings({"2nss"}).cast(ColumnType::Duration),
+               std::invalid_argument);
+
+  constexpr int64_t base = 1'735'689'600'000'000'000;
+  const auto timestamps = ColumnBlock::from_timestamps({base, 0, base}, {1, 0, 1});
+  const auto dates = timestamps.cast(ColumnType::String);
+  EXPECT_EQ(1u, dates.string_dictionary_size());
+  const auto restored = dates.cast(ColumnType::DateTime);
+  EXPECT_EQ(Value(Timestamp{base}), restored.get(0));
+  EXPECT_TRUE(restored.is_null(1));
+  EXPECT_EQ(Value(Timestamp{base}), restored.get(2));
+}
+
 TEST(ColumnBlock, Promotion) {
   ColumnBlock c(ColumnType::Int64, 0);
   c.push_back(int64_t(1));

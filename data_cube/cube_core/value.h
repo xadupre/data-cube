@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <chrono>
 #include <compare>
 #include <cstdint>
 #include <string>
@@ -12,15 +13,30 @@
 
 namespace data_cube {
 
+/// Signed 64-bit nanosecond resolution for both temporal types.
+using Nanoseconds = std::chrono::duration<int64_t, std::nano>;
+
 /**
  * A naive point in time stored as a number of nanoseconds since
  * 1970-01-01 00:00:00 (no time zone, same convention as ``numpy.datetime64[ns]``).
  */
 struct Timestamp {
+  std::chrono::sys_time<Nanoseconds> time{};
+  Timestamp() = default;
+  explicit Timestamp(int64_t ns) : time(Nanoseconds{ns}) {}
   /// Nanoseconds since the epoch.
-  int64_t ns = 0;
+  int64_t ns() const { return time.time_since_epoch().count(); }
   /// Usual comparison operators.
   auto operator<=>(const Timestamp &) const = default;
+};
+
+/// Elapsed time in nanoseconds, independent of any timestamp.
+struct Duration {
+  Nanoseconds elapsed{};
+  Duration() = default;
+  explicit Duration(int64_t ns) : elapsed(ns) {}
+  int64_t ns() const { return elapsed.count(); }
+  auto operator<=>(const Duration &) const = default;
 };
 
 /// Physical type of a column.
@@ -29,13 +45,14 @@ enum class ColumnType : uint8_t {
   Float64 = 1,  ///< doubles, missing values are NaN
   String = 2,   ///< Dictionary-encoded UTF-8 strings (-1 means missing)
   DateTime = 3, ///< timestamps (nanoseconds) with a validity mask
+  Duration = 4, ///< elapsed time (nanoseconds) with a validity mask
 };
 
 /**
  * A scalar value. ``std::monostate`` stands for a missing value
  * (``None`` or ``NaN`` in Python).
  */
-using Value = std::variant<std::monostate, int64_t, double, std::string, Timestamp>;
+using Value = std::variant<std::monostate, int64_t, double, std::string, Timestamp, Duration>;
 
 /// Returns the name of a column type (``int64``, ``float64``, ``object``, ``datetime64[ns]``).
 const char *column_type_name(ColumnType type);
@@ -52,7 +69,7 @@ double value_as_double(const Value &value);
 /**
  * Compares two values. Missing values are greater than anything else
  * (they are sorted last), numbers are compared by value whatever their type,
- * values of different kinds are ordered by kind (numbers, strings, timestamps).
+ * values of different kinds are ordered by kind (numbers, strings, timestamps, durations).
  *
  * @return negative, zero or positive integer
  */
