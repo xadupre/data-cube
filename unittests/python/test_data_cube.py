@@ -1,3 +1,4 @@
+import datetime
 import io
 import os
 import textwrap
@@ -8,10 +9,37 @@ import pandas
 from data_cube.ext_test_case import ExtTestCase, hide_stdout, skipif_ci_windows
 from data_cube._log_helper import enumerate_csv_files, open_dataframe, filter_data
 from data_cube import DataCube, CubePlot, CubeViewDef, breaking_last_point, mann_kendall
-from data_cube import ColumnBlock, ColumnType, Table, column_to_numpy, to_column
+from data_cube import (
+    ColumnBlock,
+    ColumnType,
+    Duration,
+    Table,
+    Timestamp,
+    column_to_numpy,
+    to_column,
+)
 
 
 class TestColumnBlock(unittest.TestCase):
+    def test_duration_round_trip(self):
+        large = 2**53 + 1
+        a = np.array([large, 0, -3], dtype="timedelta64[ns]")
+        a[1] = np.timedelta64("NaT", "ns")
+        col = to_column(a)
+        self.assertEqual(ColumnType.Duration, col.type)
+        self.assertEqual([Duration(large), None, Duration(-3)], col.to_list())
+        np.testing.assert_array_equal(a, column_to_numpy(col))
+        self.assertEqual(
+            [Duration(3), None, Duration(-1000)],
+            to_column(
+                [np.timedelta64(3, "ns"), pandas.NaT, datetime.timedelta(microseconds=-1)]
+            ).to_list(),
+        )
+        self.assertEqual([Duration(3)] * 2, to_column(np.timedelta64(3, "ns"), 2).to_list())
+        self.assertEqual([Duration(-1_000_000_000)], to_column(np.array([-1], "m8[s]")).to_list())
+        with self.assertRaises(pandas.errors.OutOfBoundsTimedelta):
+            to_column(np.array([10**12], "m8[s]"))
+
     def test_column_major_and_snapshots(self):
         block = ColumnBlock(ColumnType.Int64, 2, 2)
         block.set(0, 0, 1)
@@ -56,6 +84,52 @@ class TestColumnBlock(unittest.TestCase):
 
 
 class TestDataCube(ExtTestCase):
+    def test_temporal_view(self):
+        dates = pandas.to_datetime(
+            ["2025-01-01T00:00:00.000000003", "2025-01-01T00:00:00.000000001"]
+        )
+        df = pandas.DataFrame(
+            {
+                "date": dates.repeat(2),
+                "run": ["a", "b", "a", "b"],
+                "elapsed": np.array([2**53 + 1, 2, -4, -(2**63)], dtype="timedelta64[ns]"),
+                "finished": pandas.Series([pandas.NaT] * 4, dtype="datetime64[ns]"),
+            }
+        )
+        cube = DataCube(df, keys=["run"], values=["elapsed", "finished"]).load()
+        elapsed = cube.view(
+            CubeViewDef(["date"], ["elapsed"], key_agg=["run"], agg_args="sum", dropna=False)
+        )
+        finished = cube.view(
+            CubeViewDef(["date"], ["finished"], key_agg=["run"], agg_args="mean", dropna=False)
+        )
+        time_index = elapsed.index.get_level_values("date")
+        self.assertIsInstance(time_index, pandas.DatetimeIndex)
+        self.assertEqual(list(dates[::-1]), time_index.tolist())
+        self.assertEqual([-4, 2**53 + 3], elapsed["VALUE"].to_numpy().view("int64").tolist())
+        self.assertEqual(np.dtype("datetime64[ns]"), finished["VALUE"].dtype)
+        self.assertTrue(finished["VALUE"].isna().all())
+        latest = DataCube(df, keys=["run"], values=["elapsed"], recent=True).load()
+        self.assertEqual([dates[0], dates[0]], latest.data["date"].tolist())
+        self.assertEqual(Timestamp(dates[0].value), latest.cpp.data.column("date")[0])
+
+    def test_temporal_index_with_missing_date(self):
+        df = pandas.DataFrame(
+            {
+                "date": [
+                    pandas.Timestamp("2025-01-01"),
+                    pandas.NaT,
+                    pandas.Timestamp("2025-01-02"),
+                ],
+                "run": ["a", "a", "a"],
+                "value": [2.0, 1.0, np.nan],
+            }
+        )
+        cube = DataCube(df, keys=["run"], values=["value"]).load()
+        view = cube.view(CubeViewDef(key_index=["date"], values=["value"]))
+        self.assertIsInstance(view.index, pandas.DatetimeIndex)
+        self.assertEqual([False, True], view.index.isna().tolist())
+
     @classmethod
     def df1(cls):
         return pandas.read_csv(io.StringIO(textwrap.dedent("""

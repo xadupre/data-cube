@@ -7,7 +7,10 @@ import datetime
 from typing import Any, Dict, List, Sequence
 import numpy as np
 import pandas
-from .cube_py._cubepy import ColumnBlock, ColumnType, Frame, Table, Timestamp
+from .cube_py._cubepy import ColumnBlock, ColumnType, Duration, Frame, Table, Timestamp
+
+_TIMESTAMPS = (Timestamp, datetime.date, np.datetime64)
+_DURATIONS = (Duration, datetime.timedelta, np.timedelta64)
 
 
 def _is_missing(value: Any) -> bool:
@@ -23,12 +26,15 @@ def _is_missing(value: Any) -> bool:
 def to_value(value: Any) -> Any:
     """
     Converts a python value into a value the C++ code understands
-    (None, int, float, str or :class:`Timestamp`).
+    (None, int, float, str, :class:`Timestamp` or :class:`Duration`).
     """
-    if isinstance(value, Timestamp):
+    if isinstance(value, (Timestamp, Duration)):
         return value
     if _is_missing(value):
         return None
+    # NumPy timedelta scalars also satisfy isinstance(value, np.integer).
+    if isinstance(value, _DURATIONS):
+        return Duration(int(pandas.Timedelta(value).as_unit("ns").value))
     if isinstance(value, (bool, np.bool_)):
         return int(value)
     if isinstance(value, (int, np.integer)):
@@ -37,7 +43,7 @@ def to_value(value: Any) -> Any:
         return float(value)
     if isinstance(value, str):
         return value
-    if isinstance(value, (pandas.Timestamp, datetime.datetime, datetime.date, np.datetime64)):
+    if isinstance(value, _TIMESTAMPS):
         ts = pandas.Timestamp(value)
         if ts.tzinfo is not None:
             ts = ts.tz_convert("UTC").tz_localize(None)
@@ -50,7 +56,19 @@ def _object_to_column(arr: np.ndarray) -> ColumnBlock:
     present = arr[~missing]
     if present.size == 0:
         return ColumnBlock.from_float64(np.full(arr.shape[0], np.nan, dtype=np.float64))
-    if all(isinstance(v, (bool, int, float, np.bool_, np.integer, np.floating)) for v in present):
+    for types, factory in (
+        (_TIMESTAMPS, ColumnBlock.from_timestamps),
+        (_DURATIONS, ColumnBlock.from_durations),
+    ):
+        if all(isinstance(v, types) for v in present):
+            values = np.zeros(arr.shape[0], dtype=np.int64)
+            values[~missing] = [to_value(v).ns for v in present]
+            return factory(values, (~missing).astype(np.uint8))
+    if all(
+        isinstance(v, (bool, int, float, np.bool_, np.integer, np.floating))
+        and not isinstance(v, np.timedelta64)
+        for v in present
+    ):
         if all(isinstance(v, (bool, int, np.bool_, np.integer)) for v in present):
             values = np.zeros(arr.shape[0], dtype=np.int64)
             values[~missing] = [int(v) for v in present]
@@ -58,13 +76,6 @@ def _object_to_column(arr: np.ndarray) -> ColumnBlock:
         values = np.full(arr.shape[0], np.nan, dtype=np.float64)
         values[~missing] = [float(v) for v in present]
         return ColumnBlock.from_float64(values)
-    if all(
-        isinstance(v, (pandas.Timestamp, datetime.datetime, datetime.date, np.datetime64))
-        for v in present
-    ):
-        values = np.zeros(arr.shape[0], dtype=np.int64)
-        values[~missing] = [to_value(v).ns for v in present]
-        return ColumnBlock.from_timestamps(values, (~missing).astype(np.uint8))
     return ColumnBlock.from_strings(
         [None if m else (v if isinstance(v, str) else str(v)) for v, m in zip(arr, missing)]
     )
@@ -91,7 +102,7 @@ def to_column(values: Any, size: int = -1) -> ColumnBlock:
         arr = values.to_numpy()
     elif isinstance(values, np.ndarray):
         arr = values
-    elif np.isscalar(values) or values is None or isinstance(values, Timestamp):
+    elif np.isscalar(values) or values is None or isinstance(values, _TIMESTAMPS + _DURATIONS):
         assert size >= 0, f"Unable to convert a scalar {values!r} without a size."
         return ColumnBlock.full(size, to_value(values))
     else:
@@ -112,9 +123,12 @@ def to_column(values: Any, size: int = -1) -> ColumnBlock:
         valid = (~np.isnat(ns)).astype(np.uint8)
         return ColumnBlock.from_timestamps(np.ascontiguousarray(ns.view(np.int64)), valid)
     if kind == "m":
-        sec = arr.astype("timedelta64[ns]").astype(np.float64) / 1e9
-        sec[np.isnat(arr)] = np.nan
-        return ColumnBlock.from_float64(np.ascontiguousarray(sec))
+        ns = arr
+        if ns.dtype != np.dtype("timedelta64[ns]"):
+            # A NumPy cast from larger units silently wraps on overflow.
+            ns = pandas.TimedeltaIndex(arr).as_unit("ns").to_numpy()
+        valid = (~np.isnat(ns)).astype(np.uint8)
+        return ColumnBlock.from_durations(np.ascontiguousarray(ns.view(np.int64)), valid)
     if kind in "US":
         return ColumnBlock.from_strings([str(v) for v in arr])
     return _object_to_column(np.asarray(arr, dtype=object))
@@ -135,12 +149,13 @@ def column_to_numpy(column: ColumnBlock) -> np.ndarray:
         if column.null_count() == 0:
             return column.to_int64()
         return column.to_float64()
-    if t == ColumnType.DateTime:
-        arr = column.to_int64().view("datetime64[ns]")
+    if t in (ColumnType.DateTime, ColumnType.Duration):
+        dtype = "datetime64[ns]" if t == ColumnType.DateTime else "timedelta64[ns]"
+        arr = column.to_int64().view(dtype)
         valid = column.valid().astype(bool)
         if not valid.all():
             arr = arr.copy()
-            arr[~valid] = np.datetime64("NaT")
+            arr[~valid] = np.array("NaT", dtype=dtype)
         return arr
     values = column.to_strings()
     arr = np.empty(len(values), dtype=object)

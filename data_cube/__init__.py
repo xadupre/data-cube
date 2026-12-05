@@ -8,6 +8,7 @@ __version__ = "0.1.1"
 from .cube_py._cubepy import (
     ColumnBlock,
     ColumnType,
+    Duration,
     Frame,
     Table,
     Timestamp,

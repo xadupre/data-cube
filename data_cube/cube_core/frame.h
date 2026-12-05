@@ -90,7 +90,8 @@ public:
  * Supported aggregations: ``sum``, ``mean``, ``median``, ``min``, ``max``, ``count``,
  * ``first``, ``last``, ``std``, ``var``, ``nunique``, ``size``.
  * Missing values are skipped, ``sum`` of an empty set is 0, ``sum`` of strings
- * is the concatenation.
+ * is the concatenation. Temporal mean and median retain their type, standard
+ * deviation yields a duration, and only durations support a temporal sum.
  *
  * @param column column
  * @param rows rows to aggregate
@@ -99,6 +100,11 @@ public:
  */
 Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
                 const std::string &aggregation);
+
+/// Aggregates each group, preserving the temporal result type even when all results are missing.
+ColumnBlock aggregate_groups(const ColumnBlock &column,
+                             const std::vector<std::vector<size_t>> &groups,
+                             const std::string &aggregation);
 
 /// Tells if an aggregation name is supported.
 bool is_supported_aggregation(const std::string &aggregation);

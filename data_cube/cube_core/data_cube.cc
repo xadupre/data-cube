@@ -12,7 +12,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
-#include <unordered_set>
 
 #include "cube_core/stats.h"
 
@@ -84,6 +83,8 @@ ColumnBlock to_datetime(const ColumnBlock &c, const std::string &name) {
   switch (c.type()) {
   case ColumnType::DateTime:
     return c;
+  case ColumnType::Duration:
+    throw std::invalid_argument("Duration column '" + name + "' cannot be used as a date.");
   case ColumnType::Int64: {
     const auto values = c.ints();
     const auto valid = c.valid();
@@ -311,22 +312,22 @@ DataCube &DataCube::load(int verbose, const Logger &log) {
 
   if (keep_last_date_) {
     const ColumnBlock &t = data_.column(time_);
-    bool first = true;
-    int64_t mi = 0, mx = 0;
+    std::optional<Timestamp> mi, mx;
     for (size_t i = 0; i < t.size(); ++i) {
       if (t.is_null(i))
         continue;
-      mi = first ? t.int_at(i) : std::min(mi, t.int_at(i));
-      mx = first ? t.int_at(i) : std::max(mx, t.int_at(i));
-      first = false;
+      const auto ts = t.timestamp_at(i);
+      mi = mi ? std::min(*mi, ts) : ts;
+      mx = mx ? std::max(*mx, ts) : ts;
     }
-    if (!first && mi != mx) {
+    if (mi != mx) {
       if (verbose)
-        log("[DataCube.load] setting all dates in column " + time_ + " to " + format_timestamp(mx));
+        log("[DataCube.load] setting all dates in column " + time_ + " to " +
+            format_timestamp(mx->ns()));
       ColumnBlock updated = t;
       for (size_t i = 0; i < updated.size(); ++i)
         if (!updated.is_null(i))
-          updated.set(i, Timestamp{mx});
+          updated.set(i, *mx);
       n_unique_[time_] = 1 + (t.null_count() > 0 ? 1 : 0);
       data_.add_column(time_, std::move(updated));
     }
@@ -349,7 +350,7 @@ void DataCube::preprocess() {
     for (size_t r = 0; r < data_.num_rows(); ++r) {
       size_t &b = best[codes[r]];
       // Missing dates are considered as the oldest ones, the last row wins in case of ties.
-      if (t.is_null(b) || (!t.is_null(r) && t.int_at(r) >= t.int_at(b)))
+      if (t.is_null(b) || (!t.is_null(r) && t.timestamp_at(r) >= t.timestamp_at(b)))
         b = r;
     }
     std::sort(best.begin(), best.end());
@@ -503,7 +504,8 @@ DropNaResult drop_na(const Table &data, const std::vector<std::string> &key_inde
       res.key_columns.push_back(c);
   for (const auto &c : concat(key_index, key_columns)) {
     ColumnBlock col = res.data.column(c);
-    if (col.null_count() == 0)
+    if (col.type() == ColumnType::DateTime || col.type() == ColumnType::Duration ||
+        col.null_count() == 0)
       continue;
     if (col.is_numeric()) {
       for (size_t i = 0; i < col.size(); ++i)
@@ -608,12 +610,8 @@ Frame DataCube::view(const ViewDef &view_def, int verbose, const Logger &log) co
       auto it = view_def.agg_by_column.find(v);
       const std::string &agg = it == view_def.agg_by_column.end() ? view_def.agg : it->second;
       require(is_supported_aggregation(agg), vname + "unsupported aggregation '" + agg + "'");
-      std::vector<Value> agg_values;
-      agg_values.reserve(groups.size());
       const ColumnBlock &src = data_to_process.column(v);
-      for (const auto &g : groups)
-        agg_values.push_back(aggregate(src, g, agg));
-      data.add_column(v, ColumnBlock::from_values(agg_values));
+      data.add_column(v, aggregate_groups(src, groups, agg));
     }
     if (!view_def.agg_multi.empty()) {
       const Table only_values = data_to_process.select(values);
@@ -863,20 +861,22 @@ DataCube DataCube::clone(std::optional<Table> data,
 DataCube DataCube::cube_time(bool fill_other_dates, double threshold) const {
   require(loaded_, "Method load was not called");
   const ColumnBlock &t = data_.column(time_);
-  std::vector<int64_t> unique_time;
-  {
-    std::unordered_set<int64_t> seen;
-    for (size_t i = 0; i < t.size(); ++i)
-      if (!t.is_null(i) && seen.insert(t.int_at(i)).second)
-        unique_time.push_back(t.int_at(i));
-  }
+  std::set<Timestamp> unique_time;
+  for (size_t i = 0; i < t.size(); ++i)
+    if (!t.is_null(i))
+      unique_time.insert(t.timestamp_at(i));
   require(unique_time.size() > 2,
           "Not enough dates to proceed: " + std::to_string(unique_time.size()) + " unique dates");
-  const int64_t tm = *std::max_element(unique_time.begin(), unique_time.end());
+  const Timestamp tm = *unique_time.rbegin();
   std::vector<size_t> codes;
   const auto firsts = data_.group_by(keys_no_time_, &codes);
-  const auto groups = groups_from_codes(codes, firsts.size());
+  auto groups = groups_from_codes(codes, firsts.size());
   require(!groups.empty(), "Unexpected empty output");
+  for (auto &group : groups) {
+    std::erase_if(group, [&](size_t row) { return t.is_null(row); });
+    std::stable_sort(group.begin(), group.end(),
+                     [&](size_t a, size_t b) { return t.timestamp_at(a) < t.timestamp_at(b); });
+  }
   Table dgr;
   for (const auto &k : keys_no_time_)
     dgr.add_column(k, data_.column(k).take(firsts));
@@ -894,16 +894,16 @@ DataCube DataCube::cube_time(bool fill_other_dates, double threshold) const {
     }
     dgr.add_column(v, ColumnBlock::from_int64(std::move(res)));
   }
-  dgr.add_column(time_, ColumnBlock::full(groups.size(), Timestamp{tm}));
+  dgr.add_column(time_, ColumnBlock::full(groups.size(), tm));
   if (fill_other_dates) {
     std::vector<Table> all = {dgr};
-    for (int64_t other : unique_time) {
+    for (const Timestamp other : unique_time) {
       if (other == tm)
         continue;
       Table df = dgr;
       for (const auto &v : values_)
         df.add_column(v, ColumnBlock::from_int64(std::vector<int64_t>(groups.size(), 0)));
-      df.add_column(time_, ColumnBlock::full(groups.size(), Timestamp{other}));
+      df.add_column(time_, ColumnBlock::full(groups.size(), other));
       all.push_back(std::move(df));
     }
     dgr = Table::concat(all);

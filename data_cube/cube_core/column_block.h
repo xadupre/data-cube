@@ -38,6 +38,8 @@ public:
   static ColumnBlock from_strings(std::vector<std::string> values, std::vector<uint8_t> valid = {});
   /// Creates a single-column timestamp block (nanoseconds).
   static ColumnBlock from_timestamps(std::vector<int64_t> ns, std::vector<uint8_t> valid = {});
+  /// Creates a single-column duration block (nanoseconds).
+  static ColumnBlock from_durations(std::vector<int64_t> ns, std::vector<uint8_t> valid = {});
   /// Creates a single-column block, inferring the type from its values.
   static ColumnBlock from_values(const std::vector<Value> &values);
   /// Creates a single-column block of n identical values.
@@ -72,8 +74,10 @@ public:
   double as_double(size_t row, size_t column) const;
   /// Returns a string in a single-column String block.
   const std::string &string_at(size_t row) const;
-  /// Returns an integer in a single-column Int64 or DateTime block.
+  /// Returns a raw integer in a single-column Int64, DateTime or Duration block.
   int64_t int_at(size_t row) const;
+  /// Returns a timestamp in a single-column DateTime block; the row must be valid.
+  Timestamp timestamp_at(size_t row) const;
   /// Returns a double in a single-column Float64 block.
   double double_at(size_t row) const;
 
@@ -110,7 +114,7 @@ public:
 
   /// Contiguous float values in column-major order, empty for other types.
   std::span<const double> doubles() const;
-  /// Contiguous integer values in column-major order (Int64 or DateTime).
+  /// Contiguous integer storage in column-major order (Int64, DateTime or Duration).
   std::span<const int64_t> ints() const;
   /// Contiguous string values in column-major order.
   std::span<const std::string> strings() const;
