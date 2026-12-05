@@ -201,7 +201,7 @@ void ColumnBlock::detach() {
     storage_size = storage_->strings.size();
     break;
   }
-  if (storage_.unique() && offset_ == 0 && storage_size == num_rows_ * num_columns_)
+  if (storage_.use_count() == 1 && offset_ == 0 && storage_size == num_rows_ * num_columns_)
     return;
 
   auto copy = std::make_shared<Storage>();
