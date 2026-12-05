@@ -24,7 +24,7 @@ env:
   CIBW_BUILD: "cp312-*"
   CIBW_SKIP: "*-musllinux_*"
   CIBW_TEST_REQUIRES: "pytest openpyxl matplotlib"
-  CIBW_TEST_COMMAND: "cd {project}/unittests/python && python -m pytest -q ."
+  CIBW_TEST_COMMAND: 'python -m pytest -q "{project}/unittests/python"'
   CIBW_TEST_ENVIRONMENT: "MPLBACKEND=Agg"
 
 jobs:
