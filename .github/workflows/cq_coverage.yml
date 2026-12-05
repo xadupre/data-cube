@@ -1,0 +1,104 @@
+name: acq - coverage
+
+on:
+  schedule:
+    # Mondays at 06:35 UTC on the default branch.
+    - cron: "35 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check_commit:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      should_run: ${{ steps.decide.outputs.should_run }}
+    steps:
+      - name: Check for a new commit
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # A successful no-op run has the same SHA as the report it skipped.
+          last_sha=$(gh api --method GET \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/cq_coverage.yml/runs" \
+            -f branch="$GITHUB_REF_NAME" -f status=success -F per_page=1 \
+            --jq '.workflow_runs[0].head_sha // ""')
+          if [[ "$last_sha" == "$GITHUB_SHA" ]]; then
+            echo "Coverage is already reported for $GITHUB_SHA."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  coverage:
+    needs: check_commit
+    if: needs.check_commit.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcovr
+          python -m pip install "cmake>=3.26" "nanobind>=2.4" "numpy>=2.0" "pandas>=2.2" \
+            setuptools openpyxl matplotlib pytest "pytest-cov==7.1.0"
+
+      - name: Build with GCC coverage and run C++ unit tests
+        env:
+          CXX: g++
+          CXXFLAGS: --coverage
+          LDFLAGS: --coverage
+          CMAKE_ARGS: -DCMAKE_BUILD_TYPE=Debug -DDATA_CUBE_WERROR=OFF
+        run: python setup.py build_ext --inplace --cpp-tests --parallel "$(nproc)"
+
+      - name: Run Python unit tests with coverage
+        env:
+          UNITTEST_GOING: "1"
+          MPLBACKEND: Agg
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest unittests/python --cov=data_cube --cov-branch \
+            --cov-report=term --cov-report=html:build/coverage/python
+
+      - name: Generate the C++ report and write the job summary
+        run: |
+          mkdir -p build/coverage/cpp
+          gcovr --root . --filter 'data_cube/' --txt build/coverage/cpp.txt \
+            --html-details build/coverage/cpp/index.html build/temp
+          {
+            echo "## C++ coverage"
+            echo '```'
+            cat build/coverage/cpp.txt
+            echo '```'
+            echo
+            echo "## Python coverage"
+            python -m coverage report --format=markdown
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-reports-${{ github.run_attempt }}
+          path: build/coverage/
+          if-no-files-found: error
