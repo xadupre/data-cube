@@ -6,7 +6,7 @@ the computation is implemented in C++.
 __version__ = "0.1.1"
 
 from .cube_py._cubepy import (
-    Column,
+    ColumnBlock,
     ColumnType,
     Frame,
     Table,

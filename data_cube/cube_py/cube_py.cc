@@ -53,9 +53,9 @@ Logger make_logger(const std::optional<nb::callable> &log) {
 }
 
 DataCube::Formula wrap_formula(nb::callable f) {
-  return [f](const Table &table) -> Column {
+  return [f](const Table &table) -> ColumnBlock {
     nb::object res = f(Table(table));
-    return nb::cast<Column>(res);
+    return nb::cast<ColumnBlock>(res);
   };
 }
 
@@ -66,10 +66,11 @@ ViewDef::MultiAggregation wrap_multi(nb::callable f) {
   };
 }
 
-nb::list column_to_list(const Column &c) {
+nb::list block_to_list(const ColumnBlock &c) {
   nb::list res;
-  for (size_t i = 0; i < c.size(); ++i)
-    res.append(nb::cast(c.get(i)));
+  for (size_t column = 0; column < c.num_columns(); ++column)
+    for (size_t row = 0; row < c.num_rows(); ++row)
+      res.append(nb::cast(c.get(row, column)));
   return res;
 }
 
@@ -104,25 +105,27 @@ NB_MODULE(_cubepy, m) {
       .def("__repr__",
            [](const Timestamp &a) { return "Timestamp('" + format_timestamp(a.ns) + "')"; });
 
-  nb::class_<Column>(m, "Column", "Typed column, missing values are supported.")
+  nb::class_<ColumnBlock>(m, "ColumnBlock", "Homogeneous columns in contiguous column-major order.")
       .def(nb::init<>())
-      .def(nb::init<ColumnType, size_t>(), "type"_a, "n"_a = 0,
-           "Creates a column of n missing values.")
+      .def(nb::init<ColumnType, size_t, size_t>(), "type"_a, "n"_a = 0, "num_columns"_a = 1,
+           "Creates a block of missing values.")
       .def_static(
           "from_float64",
-          [](const InputArray<double> &a) { return Column::from_doubles(from_array<double>(a)); },
+          [](const InputArray<double> &a) {
+            return ColumnBlock::from_doubles(from_array<double>(a));
+          },
           "values"_a, "Creates a float column, NaN are missing values.")
       .def_static(
           "from_int64",
           [](const InputArray<int64_t> &a, const std::optional<InputArray<uint8_t>> &mask) {
-            return Column::from_int64(from_array<int64_t>(a), from_mask(mask));
+            return ColumnBlock::from_int64(from_array<int64_t>(a), from_mask(mask));
           },
           "values"_a, "valid"_a = nb::none(),
           "Creates an integer column, *valid* is an optional mask (1 for a valid value).")
       .def_static(
           "from_timestamps",
           [](const InputArray<int64_t> &a, const std::optional<InputArray<uint8_t>> &mask) {
-            return Column::from_timestamps(from_array<int64_t>(a), from_mask(mask));
+            return ColumnBlock::from_timestamps(from_array<int64_t>(a), from_mask(mask));
           },
           "ns"_a, "valid"_a = nb::none(),
           "Creates a timestamp column (nanoseconds since the epoch).")
@@ -137,67 +140,98 @@ NB_MODULE(_cubepy, m) {
                 valid[i] = 1;
               }
             }
-            return Column::from_strings(std::move(s), std::move(valid));
+            return ColumnBlock::from_strings(std::move(s), std::move(valid));
           },
           "values"_a, "Creates a string column, None are missing values.")
-      .def_static("from_values", &Column::from_values, "values"_a,
+      .def_static("from_values", &ColumnBlock::from_values, "values"_a,
                   "Creates a column from a list of values, the type is inferred.")
-      .def_static("full", &Column::full, "n"_a, "value"_a,
+      .def_static("full", &ColumnBlock::full, "n"_a, "value"_a,
                   "Creates a column of n identical values.")
-      .def_prop_ro("type", &Column::type, "Column type.")
-      .def("__len__", &Column::size)
-      .def("null_count", &Column::null_count, "Returns the number of missing values.")
-      .def("is_null", &Column::is_null, "i"_a, "Tells if a value is missing.")
+      .def_prop_ro("type", &ColumnBlock::type, "Common type of the columns.")
+      .def_prop_ro("num_rows", &ColumnBlock::num_rows, "Number of rows.")
+      .def_prop_ro("num_columns", &ColumnBlock::num_columns, "Number of columns.")
+      .def("__len__", &ColumnBlock::size)
+      .def("null_count", &ColumnBlock::null_count, "Returns the number of missing values.")
+      .def(
+          "is_null", [](const ColumnBlock &c, size_t row) { return c.is_null(row); }, "row"_a,
+          "Tells if a value is missing in a single-column block.")
+      .def(
+          "is_null",
+          [](const ColumnBlock &c, size_t row, size_t column) { return c.is_null(row, column); },
+          "row"_a, "column"_a, "Tells if a value is missing.")
+      .def(
+          "get", [](const ColumnBlock &c, size_t row, size_t column) { return c.get(row, column); },
+          "row"_a, "column"_a, "Returns a value at (row, column).")
+      .def(
+          "set", [](ColumnBlock &c, size_t row, const Value &value) { c.set(row, value); }, "row"_a,
+          "value"_a, "Sets a value in a single-column block.")
+      .def(
+          "set",
+          [](ColumnBlock &c, size_t row, size_t column, const Value &value) {
+            c.set(row, column, value);
+          },
+          "row"_a, "column"_a, "value"_a, "Sets a value at (row, column).")
+      .def("column", &ColumnBlock::column, "index"_a, "Returns a single-column snapshot.")
+      .def("add_column", &ColumnBlock::add_column, "column"_a, "Appends a column of the same type.")
+      .def("replace_column", &ColumnBlock::replace_column, "index"_a, "column"_a,
+           "Replaces a column of the same type.")
+      .def("drop_column", &ColumnBlock::drop_column, "index"_a,
+           "Removes a column, moving the last physical column into its position.")
       .def(
           "__getitem__",
-          [](const Column &c, size_t i) {
+          [](const ColumnBlock &c, size_t i) {
             if (i >= c.size())
               throw nb::index_error();
             return c.get(i);
           },
           "i"_a)
-      .def("cast", &Column::cast, "type"_a, "Casts the column into another type.")
-      .def("take", &Column::take, "rows"_a, "Returns a column with the selected rows.")
+      .def("cast", &ColumnBlock::cast, "type"_a, "Casts the column into another type.")
+      .def("take", &ColumnBlock::take, "rows"_a, "Returns a column with the selected rows.")
       .def(
           "to_float64",
-          [](const Column &c) {
-            std::vector<double> v(c.size());
-            for (size_t i = 0; i < c.size(); ++i)
-              v[i] = c.as_double(i);
+          [](const ColumnBlock &c) {
+            std::vector<double> v(c.num_rows() * c.num_columns());
+            for (size_t column = 0; column < c.num_columns(); ++column)
+              for (size_t row = 0; row < c.num_rows(); ++row)
+                v[column * c.num_rows() + row] = c.as_double(row, column);
             return to_array(std::move(v));
           },
-          "Returns the values as a float array, missing values are NaN.")
+          "Returns a flat column-major float array, missing values are NaN.")
       .def(
           "to_int64",
-          [](const Column &c) {
-            if (c.type() == ColumnType::Int64 || c.type() == ColumnType::DateTime)
-              return to_array(std::vector<int64_t>(c.ints()));
+          [](const ColumnBlock &c) {
+            if (c.type() == ColumnType::Int64 || c.type() == ColumnType::DateTime) {
+              const auto values = c.ints();
+              return to_array(std::vector<int64_t>(values.begin(), values.end()));
+            }
             throw nb::type_error("to_int64 only works for int64 and datetime columns.");
           },
-          "Returns the integer storage (int64 or datetime columns).")
+          "Returns the flat column-major integer storage (int64 or datetime).")
       .def(
           "valid",
-          [](const Column &c) {
-            std::vector<uint8_t> v(c.size());
-            for (size_t i = 0; i < c.size(); ++i)
-              v[i] = c.is_null(i) ? 0 : 1;
+          [](const ColumnBlock &c) {
+            std::vector<uint8_t> v(c.num_rows() * c.num_columns());
+            for (size_t column = 0; column < c.num_columns(); ++column)
+              for (size_t row = 0; row < c.num_rows(); ++row)
+                v[column * c.num_rows() + row] = c.is_null(row, column) ? 0 : 1;
             return to_array(std::move(v));
           },
-          "Returns the validity mask (1 for a valid value).")
+          "Returns the flat column-major validity mask (1 for a valid value).")
       .def(
           "to_strings",
-          [](const Column &c) {
+          [](const ColumnBlock &c) {
             nb::list res;
-            for (size_t i = 0; i < c.size(); ++i) {
-              if (c.is_null(i))
-                res.append(nb::none());
-              else
-                res.append(nb::str(value_to_string(c.get(i)).c_str()));
-            }
+            for (size_t column = 0; column < c.num_columns(); ++column)
+              for (size_t row = 0; row < c.num_rows(); ++row) {
+                if (c.is_null(row, column))
+                  res.append(nb::none());
+                else
+                  res.append(nb::str(value_to_string(c.get(row, column)).c_str()));
+              }
             return res;
           },
-          "Returns the values as strings, missing values are None.")
-      .def("to_list", &column_to_list, "Returns the values as a list.");
+          "Returns a flat column-major list of strings, missing values are None.")
+      .def("to_list", &block_to_list, "Returns values as a flat column-major list.");
 
   nb::class_<Table>(m, "Table", "A list of named columns sharing the same number of rows.")
       .def(nb::init<>())
@@ -207,9 +241,19 @@ NB_MODULE(_cubepy, m) {
       .def("has_column", &Table::has_column, "name"_a, "Tells if a column exists.")
       .def(
           "column", [](const Table &t, const std::string &name) { return t.column(name); },
-          "name"_a, "Returns a copy of a column.")
+          "name"_a, "Returns a single-column snapshot.")
+      .def(
+          "blocks", [](const Table &t, ColumnType type) { return t.blocks(type); }, "type"_a,
+          "Returns snapshots of the physical blocks for a type.")
       .def("add_column", &Table::add_column, "name"_a, "column"_a, "Adds or replaces a column.")
+      .def("add_block", &Table::add_block, "names"_a, "block"_a,
+           "Adds or replaces columns from a block without copying its values.")
       .def("drop_column", &Table::drop_column, "name"_a, "Removes a column.")
+      .def(
+          "consolidate", [](Table &t) { t.consolidate(); }, "Merges blocks of every type.")
+      .def(
+          "consolidate", [](Table &t, ColumnType type) { t.consolidate(type); }, "type"_a,
+          "Merges blocks of a single type.")
       .def("select", &Table::select, "names"_a, "Returns a subset of columns.")
       .def("take", &Table::take, "rows"_a, "Returns a subset of rows.")
       .def_static("concat", &Table::concat, "tables"_a,
@@ -230,7 +274,7 @@ NB_MODULE(_cubepy, m) {
       .def_rw("index", &Frame::index, "Row index levels.")
       .def_rw("column_names", &Frame::column_names, "Names of the column index levels.")
       .def_rw("columns", &Frame::columns, "Column index levels.")
-      .def_rw("data", &Frame::data, "Data, one Column per column.")
+      .def_rw("data", &Frame::data, "Data, one single-column block per column.")
       .def_prop_ro("num_rows", &Frame::num_rows, "Number of rows.")
       .def_prop_ro("num_columns", &Frame::num_columns, "Number of columns.")
       .def("sort_index", &Frame::sort_index, "Sorts the rows.")

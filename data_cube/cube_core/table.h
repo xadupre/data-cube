@@ -1,18 +1,19 @@
 /**
  * @file table.h
- * @brief A table is a list of named columns sharing the same number of rows.
+ * @brief Named columns grouped by type, with a separate logical column order.
  */
 #pragma once
 
+#include <array>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
-#include "cube_core/column.h"
+#include "cube_core/column_block.h"
 
 namespace data_cube {
 
-/// A list of named columns of the same length.
+/// Named columns of the same length, stored in one or more blocks per type.
 class Table {
 public:
   /// Creates an empty table.
@@ -21,29 +22,46 @@ public:
   /// Returns the number of rows.
   size_t num_rows() const { return num_rows_; }
   /// Returns the number of columns.
-  size_t num_columns() const { return columns_.size(); }
-  /// Returns the column names.
+  size_t num_columns() const { return names_.size(); }
+  /// Returns the column names in logical order.
   const std::vector<std::string> &names() const { return names_; }
   /// Tells if a column exists.
   bool has_column(const std::string &name) const;
   /// Returns the position of a column, throws if it does not exist.
   size_t index_of(const std::string &name) const;
-  /// Returns a column by name, throws if it does not exist.
-  const Column &column(const std::string &name) const;
-  /// Returns a column by name, throws if it does not exist.
-  Column &column(const std::string &name);
-  /// Returns a column by position.
-  const Column &column(size_t i) const { return columns_[i]; }
-  /// Returns a column by position.
-  Column &column(size_t i) { return columns_[i]; }
+  /// Returns a single-column snapshot by name, throws if it does not exist.
+  ColumnBlock column(const std::string &name) const;
+  /// Returns a single-column snapshot by logical position.
+  ColumnBlock column(size_t i) const {
+    const auto &location = column_order_.at(i);
+    return blocks(location.type)[location.block].column(location.index);
+  }
+  /// Returns the physical blocks for a type, independently of the logical order.
+  const std::vector<ColumnBlock> &blocks(ColumnType type) const {
+    return blocks_by_type_.at(static_cast<size_t>(type));
+  }
 
   /**
    * Adds a column or replaces an existing one.
    * The first column defines the number of rows.
+   * Replacement preserves the logical position, even when the type changes.
+   * A column snapshot is independent when modified; use this method to replace it.
+   * New columns are added as separate blocks, without copying their values.
+   * Adding, replacing or removing columns may invalidate references to physical blocks.
    */
-  void add_column(const std::string &name, Column column);
+  void add_column(const std::string &name, ColumnBlock column);
+  /**
+   * Adds a block without copying its values. Names must be unique within the
+   * block and match its number of columns. Existing columns are replaced in
+   * place logically; new names are appended in the given order.
+   */
+  void add_block(const std::vector<std::string> &names, ColumnBlock block);
   /// Removes a column, throws if it does not exist.
   void drop_column(const std::string &name);
+  /// Merges the blocks of every type into one contiguous block per type.
+  void consolidate();
+  /// Merges the blocks of one type into a single contiguous block.
+  void consolidate(ColumnType type);
   /// Returns a table with a subset of columns in the given order.
   Table select(const std::vector<std::string> &names) const;
   /// Returns a table with the selected rows.
@@ -77,9 +95,19 @@ public:
                                std::vector<size_t> *codes) const;
 
 private:
+  struct ColumnLocation {
+    ColumnType type;
+    size_t block;
+    size_t index;
+  };
+
+  void replace_with_block(const std::vector<std::string> &names, ColumnBlock block);
+  void erase_column(ColumnLocation location);
+
   size_t num_rows_ = 0;
   std::vector<std::string> names_;
-  std::vector<Column> columns_;
+  std::array<std::vector<ColumnBlock>, 4> blocks_by_type_;
+  std::vector<ColumnLocation> column_order_;
   std::unordered_map<std::string, size_t> positions_;
 };
 

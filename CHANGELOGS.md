@@ -16,6 +16,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - libFuzzer harnesses (`fuzz/`), quality workflows (fuzz, ASan/UBSan, hardening,
   pixi, SBOM, OpenSSF Scorecard), `pixi.toml` and `sbom.cdx.json`.
 
+### Changes
+
+- Replace `Column` with `ColumnBlock` in the C++ and Python APIs. A block stores
+  homogeneous columns contiguously in column-major order; `Table` keeps their
+  logical order separately and can consolidate multiple blocks of the same type.
+
 ### Bug Fixes
 
 - Timestamps outside the range of int64 nanoseconds (years 1677-2262) are rejected

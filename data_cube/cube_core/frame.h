@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "cube_core/column.h"
+#include "cube_core/column_block.h"
 
 namespace data_cube {
 
@@ -23,13 +23,13 @@ public:
   /// Names of the row index levels.
   std::vector<std::string> index_names;
   /// Row index levels, every level has num_rows() values.
-  std::vector<Column> index;
+  std::vector<ColumnBlock> index;
   /// Names of the column index levels.
   std::vector<std::string> column_names;
   /// Column index levels, every level has num_columns() values.
-  std::vector<Column> columns;
-  /// Data, one Column per column, every one has num_rows() values.
-  std::vector<Column> data;
+  std::vector<ColumnBlock> columns;
+  /// Data, one single-column block per column, every one has num_rows() values.
+  std::vector<ColumnBlock> data;
 
   /// Returns the number of rows.
   size_t num_rows() const;
@@ -97,7 +97,7 @@ public:
  * @param aggregation aggregation name
  * @return aggregated value
  */
-Value aggregate(const Column &column, const std::vector<size_t> &rows,
+Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
                 const std::string &aggregation);
 
 /// Tells if an aggregation name is supported.

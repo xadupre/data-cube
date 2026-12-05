@@ -27,12 +27,12 @@ int main(int argc, char **argv) {
 
     // 2. Declares the roles of every column and a formula computing a new value.
     DataCube::Formula speedup = [](const Table &data) {
-      const Column &latency = data.column("time_latency");
-      const Column &baseline = data.column("time_baseline");
+      const ColumnBlock &latency = data.column("time_latency");
+      const ColumnBlock &baseline = data.column("time_baseline");
       std::vector<double> values(data.num_rows());
       for (size_t i = 0; i < values.size(); ++i)
         values[i] = baseline.as_double(i) / latency.as_double(i);
-      return Column::from_doubles(std::move(values));
+      return ColumnBlock::from_doubles(std::move(values));
     };
     DataCube cube({logs}, "date", {"model_name", "exporter", "opt"}, {"time_.*"},
                   /*ignored=*/{}, /*recent=*/false, {{"speedup", speedup}});

@@ -97,7 +97,7 @@ struct SideBySide {
 class DataCube {
 public:
   /// A formula computes a new column from the data.
-  using Formula = std::function<Column(const Table &)>;
+  using Formula = std::function<ColumnBlock(const Table &)>;
 
   /**
    * Constructor.

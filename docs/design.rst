@@ -8,12 +8,12 @@ The repository follows the same organisation as
 
     data_cube/
         cube_core/      C++ library lib_data_cube (no Python dependency)
-            value.h     scalars (Value), column types, timestamps
-            column.h    typed columns with missing values
-            table.h     named columns, CSV reader, group by
-            frame.h     result of a view, multi-level indices on both axes
-            data_cube.h DataCube, ViewDef
-            stats.h     breaking_last_point, mann_kendall
+            value.h        scalars (Value), column types, timestamps
+            column_block.h typed column-major blocks with missing values
+            table.h        named columns, CSV reader, group by
+            frame.h        result of a view, multi-level indices on both axes
+            data_cube.h    DataCube, ViewDef
+            stats.h        breaking_last_point, mann_kendall
         cube_py/        nanobind extension _cubepy
         data_cube.py    Python API (pandas in, pandas out)
         cube_plot.py    plots added to the Excel export
@@ -26,11 +26,24 @@ The repository follows the same organisation as
 Data model
 ++++++++++
 
-A :cpp:class:`data_cube::Column` stores one type among ``int64``, ``float64``,
-``string`` and ``datetime`` (nanoseconds since the epoch). Floats use NaN as missing
-values, the other types keep a validity mask. Appending a value which does not fit
-promotes the column (``int64`` + ``float64`` gives ``float64``, anything with a string
-gives a string). A :cpp:class:`data_cube::Table` is a list of named columns.
+A :cpp:class:`data_cube::ColumnBlock` stores multiple columns of the same type:
+``int64``, ``float64``, ``string`` or ``datetime`` (nanoseconds since the epoch).
+Values are contiguous in column-major order, at offset
+``column * num_rows + row``. Floats use NaN as missing values; the other types
+have a contiguous validity mask with the same layout. A value that does not fit
+promotes the entire block (``int64`` + ``float64`` gives ``float64``, anything
+with a string gives a string).
+
+A :cpp:class:`data_cube::Table` holds one or more blocks per type. Adding a block
+shares its storage instead of copying its values. A separate index preserves
+logical column order for positional access, selection, concatenation and display.
+Replacing a column keeps its logical position even if its type changes.
+``Table::blocks(type)`` exposes the physical blocks; their order is independent
+of the logical order. ``Table::consolidate()`` explicitly merges blocks of each
+type into a single contiguous block; an overload merges only one type.
+``Table::column`` returns a single-column snapshot sharing storage until modified.
+Modifying the snapshot does not change the table; replace it with
+``Table::add_column`` or ``Table::add_block``.
 A :cpp:class:`data_cube::Frame` is the equivalent of a :class:`pandas.DataFrame`
 with a :class:`pandas.MultiIndex` on both axes, every level is stored as a column.
 

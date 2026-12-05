@@ -22,11 +22,11 @@ const char *kCsv1 = "date,version_python,version_transformers,model_name,model_e
 
 DataCube make_cube1() {
   DataCube::Formula speedup = [](const Table &t) {
-    const Column &b = t.column("time_baseline");
+    const ColumnBlock &b = t.column("time_baseline");
     std::vector<double> v(t.num_rows());
     for (size_t i = 0; i < v.size(); ++i)
       v[i] = b.as_double(i) / b.as_double(i);
-    return Column::from_doubles(v);
+    return ColumnBlock::from_doubles(v);
   };
   DataCube cube({read_csv_string(kCsv1)}, "date", {"version_.*", "model_.*"},
                 {"time_.*", "disc_.*"}, {}, true, {{"speedup", speedup}});
@@ -34,7 +34,7 @@ DataCube make_cube1() {
   return cube;
 }
 
-std::vector<std::string> strings(const Column &c) {
+std::vector<std::string> strings(const ColumnBlock &c) {
   std::vector<std::string> res;
   for (size_t i = 0; i < c.size(); ++i)
     res.push_back(value_to_string(c.get(i)));
@@ -101,8 +101,8 @@ TEST(Value, Compare) {
   EXPECT_EQ("1e-05", format_double(1e-5));
 }
 
-TEST(Column, Promotion) {
-  Column c(ColumnType::Int64, 0);
+TEST(ColumnBlock, Promotion) {
+  ColumnBlock c(ColumnType::Int64, 0);
   c.push_back(int64_t(1));
   EXPECT_EQ(ColumnType::Int64, c.type());
   c.push_back(2.5);
@@ -114,12 +114,102 @@ TEST(Column, Promotion) {
   EXPECT_EQ((std::vector<std::string>{"1.0", "2.5", "", "x"}), strings(c));
 }
 
-TEST(Column, Factorize) {
-  Column c = Column::from_values(
+TEST(ColumnBlock, Factorize) {
+  ColumnBlock c = ColumnBlock::from_values(
       {std::string("b"), std::string("a"), std::monostate{}, std::string("b"), std::monostate{}});
   std::vector<int64_t> codes;
   EXPECT_EQ(3u, c.factorize(&codes));
   EXPECT_EQ((std::vector<int64_t>{0, 1, 2, 0, 2}), codes);
+}
+
+TEST(ColumnBlock, ColumnMajorAndCopyOnWrite) {
+  ColumnBlock block(ColumnType::Int64, 3, 2);
+  block.set(0, 0, int64_t(10));
+  block.set(1, 0, int64_t(11));
+  block.set(2, 0, int64_t(12));
+  block.set(0, 1, int64_t(20));
+  block.set(2, 1, int64_t(22));
+  EXPECT_EQ((std::vector<int64_t>{10, 11, 12, 20, 0, 22}),
+            (std::vector<int64_t>(block.ints().begin(), block.ints().end())));
+  EXPECT_EQ((std::vector<uint8_t>{1, 1, 1, 1, 0, 1}),
+            (std::vector<uint8_t>(block.valid().begin(), block.valid().end())));
+  EXPECT_EQ(1u, block.null_count());
+  ColumnBlock second = block.column(1);
+  EXPECT_EQ(block.ints().data() + 3, second.ints().data());
+  ColumnBlock copy = block;
+  second.set(0, int64_t(99));
+  EXPECT_EQ(int64_t(20), std::get<int64_t>(block.get(0, 1)));
+  EXPECT_EQ(int64_t(99), std::get<int64_t>(second.get(0)));
+  block.set(0, 0, int64_t(77));
+  EXPECT_EQ(int64_t(10), std::get<int64_t>(copy.get(0, 0)));
+  EXPECT_EQ(int64_t(77), std::get<int64_t>(block.get(0, 0)));
+  ColumnBlock taken = block.take({2, 0});
+  EXPECT_EQ(2u, taken.num_columns());
+  EXPECT_EQ((std::vector<int64_t>{12, 77, 22, 20}),
+            (std::vector<int64_t>(taken.ints().begin(), taken.ints().end())));
+  ColumnBlock floats = block.cast(ColumnType::Float64);
+  EXPECT_EQ(2u, floats.num_columns());
+  EXPECT_DOUBLE_EQ(77.0, std::get<double>(floats.get(0, 0)));
+  EXPECT_TRUE(floats.is_null(1, 1));
+  EXPECT_DOUBLE_EQ(22.0, std::get<double>(floats.get(2, 1)));
+  block.set(1, 1, 1.25);
+  EXPECT_EQ(ColumnType::Float64, block.type());
+  EXPECT_DOUBLE_EQ(77.0, std::get<double>(block.get(0, 0)));
+  EXPECT_DOUBLE_EQ(1.25, std::get<double>(block.get(1, 1)));
+  EXPECT_TRUE(copy.is_null(1, 1));
+  EXPECT_THROW(block.get(0), std::invalid_argument);
+  EXPECT_THROW(block.push_back(int64_t(3)), std::invalid_argument);
+  EXPECT_THROW(block.get(3, 0), std::out_of_range);
+  EXPECT_THROW(block.column(2), std::out_of_range);
+}
+
+TEST(ColumnBlock, ColumnOperationsAndAliases) {
+  ColumnBlock first = ColumnBlock::from_int64({1, 2}, {1, 0});
+  ColumnBlock block(ColumnType::Int64, 2, 0);
+  block.add_column(first);
+  block.add_column(block.column(0));
+  block.add_column(ColumnBlock::from_int64({3, 4}));
+  block.replace_column(1, block.column(2));
+  ColumnBlock snapshot = block.column(0);
+  block.drop_column(0);
+  EXPECT_EQ((std::vector<int64_t>{3, 4, 3, 4}),
+            (std::vector<int64_t>(block.ints().begin(), block.ints().end())));
+  EXPECT_EQ(int64_t(1), std::get<int64_t>(snapshot.get(0)));
+  EXPECT_TRUE(snapshot.is_null(1));
+  first.append(first);
+  EXPECT_EQ((std::vector<int64_t>{1, 2, 1, 2}),
+            (std::vector<int64_t>(first.ints().begin(), first.ints().end())));
+  EXPECT_EQ((std::vector<uint8_t>{1, 0, 1, 0}),
+            (std::vector<uint8_t>(first.valid().begin(), first.valid().end())));
+  ColumnBlock single = ColumnBlock::from_int64({5, 6});
+  single.add_column(single);
+  EXPECT_EQ((std::vector<int64_t>{5, 6, 5, 6}),
+            (std::vector<int64_t>(single.ints().begin(), single.ints().end())));
+  EXPECT_THROW(block.add_column(ColumnBlock::from_strings({"x", "y"})), std::invalid_argument);
+  EXPECT_THROW(block.add_column(ColumnBlock::from_int64({1})), std::invalid_argument);
+  EXPECT_THROW(block.replace_column(0, single), std::invalid_argument);
+  EXPECT_THROW(block.drop_column(2), std::out_of_range);
+  EXPECT_EQ(2u, block.num_columns());
+}
+
+TEST(ColumnBlock, EmptyDimensions) {
+  ColumnBlock empty_rows(ColumnType::Int64, 0, 2);
+  EXPECT_TRUE(empty_rows.ints().empty());
+  empty_rows.add_column(empty_rows.column(1));
+  EXPECT_EQ(3u, empty_rows.num_columns());
+  empty_rows.drop_column(0);
+  EXPECT_EQ(2u, empty_rows.num_columns());
+  EXPECT_EQ(0u, empty_rows.take({}).num_rows());
+  EXPECT_THROW(empty_rows.take({0}), std::out_of_range);
+  ColumnBlock empty_columns(ColumnType::String, 3, 0);
+  ColumnBlock selected = empty_columns.take({2, 0});
+  EXPECT_EQ(2u, selected.num_rows());
+  EXPECT_EQ(0u, selected.num_columns());
+  EXPECT_THROW(empty_columns.take({3}), std::out_of_range);
+  empty_columns.add_column(ColumnBlock::from_strings({"a", "b", "c"}));
+  EXPECT_EQ("c", empty_columns.column(0).string_at(2));
+  EXPECT_THROW(ColumnBlock(ColumnType::Int64, std::numeric_limits<size_t>::max(), 2),
+               std::length_error);
 }
 
 TEST(Table, ReadCsv) {
@@ -145,6 +235,293 @@ TEST(Table, Concat) {
   EXPECT_EQ(ColumnType::Float64, c.column("x").type());
   EXPECT_TRUE(c.column("y").is_null(1));
   EXPECT_TRUE(c.column("z").is_null(0));
+}
+
+TEST(Table, AddBlockAndConsolidate) {
+  ColumnBlock initial = ColumnBlock::from_int64({1, 2}, {1, 0});
+  initial.add_column(ColumnBlock::from_int64({3, 4}));
+  const int64_t *initial_data = initial.ints().data();
+  Table t;
+  t.add_block({"a", "b"}, initial);
+  ASSERT_EQ(1u, t.blocks(ColumnType::Int64).size());
+  EXPECT_EQ(initial_data, t.blocks(ColumnType::Int64)[0].ints().data());
+  initial.set(0, 0, int64_t(99));
+  EXPECT_EQ(int64_t(1), std::get<int64_t>(t.get(0, "a")));
+  t.add_column("label", ColumnBlock::from_strings({"x", "y"}));
+  ColumnBlock more = ColumnBlock::from_int64({5, 6});
+  const int64_t *more_data = more.ints().data();
+  t.add_column("c", more);
+  ASSERT_EQ(2u, t.blocks(ColumnType::Int64).size());
+  EXPECT_EQ(more_data, t.blocks(ColumnType::Int64)[1].ints().data());
+  t.add_column("f", ColumnBlock::from_doubles({1.5, 2.5}));
+  t.add_column("f2", ColumnBlock::from_doubles({3.5, 4.5}));
+  ColumnBlock old_b = t.column("b");
+  ColumnBlock replacement = ColumnBlock::from_int64({7, 8}, {0, 1});
+  replacement.add_column(ColumnBlock::from_int64({9, 10}));
+  const int64_t *replacement_data = replacement.ints().data();
+  t.add_block({"b", "new"}, replacement);
+  const std::vector<std::string> names = {"a", "b", "label", "c", "f", "f2", "new"};
+  EXPECT_EQ(names, t.names());
+  ASSERT_EQ(3u, t.blocks(ColumnType::Int64).size());
+  EXPECT_EQ(replacement_data, t.blocks(ColumnType::Int64).back().ints().data());
+  EXPECT_TRUE(t.column("b").is_null(0));
+  EXPECT_EQ(int64_t(8), std::get<int64_t>(t.get(1, "b")));
+  EXPECT_EQ(int64_t(3), std::get<int64_t>(old_b.get(0)));
+  ColumnBlock old_c = t.column("c");
+  t.consolidate(ColumnType::Int64);
+  ASSERT_EQ(1u, t.blocks(ColumnType::Int64).size());
+  EXPECT_EQ(2u, t.blocks(ColumnType::Float64).size());
+  const auto &merged = t.blocks(ColumnType::Int64)[0];
+  EXPECT_EQ(4u, merged.num_columns());
+  EXPECT_EQ((std::vector<int64_t>{1, 2, 5, 6, 7, 8, 9, 10}),
+            (std::vector<int64_t>(merged.ints().begin(), merged.ints().end())));
+  EXPECT_EQ((std::vector<uint8_t>{1, 0, 1, 1, 0, 1, 1, 1}),
+            (std::vector<uint8_t>(merged.valid().begin(), merged.valid().end())));
+  EXPECT_EQ(names, t.names());
+  EXPECT_EQ(int64_t(5), std::get<int64_t>(old_c.get(0)));
+  EXPECT_EQ(int64_t(10), std::get<int64_t>(t.get(1, "new")));
+  t.consolidate();
+  EXPECT_EQ(1u, t.blocks(ColumnType::Float64).size());
+  const int64_t *merged_data = t.blocks(ColumnType::Int64)[0].ints().data();
+  t.consolidate();
+  EXPECT_EQ(merged_data, t.blocks(ColumnType::Int64)[0].ints().data());
+  EXPECT_THROW(t.add_block({"bad", "bad"}, replacement), std::invalid_argument);
+  EXPECT_THROW(t.add_block({"bad"}, replacement), std::invalid_argument);
+  EXPECT_THROW(t.add_block({"bad"}, ColumnBlock(ColumnType::Int64, 3)), std::invalid_argument);
+  EXPECT_THROW(t.add_block({}, ColumnBlock(ColumnType::Int64, 2, 0)), std::invalid_argument);
+  EXPECT_EQ(names, t.names());
+}
+
+TEST(Table, ReplaceMultipleColumnsAcrossBlocks) {
+  ColumnBlock source = ColumnBlock::from_int64({1, 2});
+  source.add_column(ColumnBlock::from_int64({3, 4}));
+  source.add_column(ColumnBlock::from_int64({5, 6}));
+  Table t;
+  t.add_block({"a", "b", "c"}, source);
+  t.add_column("d", ColumnBlock::from_int64({7, 8}));
+  ColumnBlock replacement = ColumnBlock::from_strings({"C", "C2"});
+  replacement.add_column(ColumnBlock::from_strings({"A", "A2"}));
+  replacement.add_column(ColumnBlock::from_strings({"N", "N2"}));
+  t.add_block({"c", "a", "new"}, replacement);
+  EXPECT_EQ((std::vector<std::string>{"a", "b", "c", "d", "new"}), t.names());
+  EXPECT_EQ("A", t.column("a").string_at(0));
+  EXPECT_EQ("C2", t.column("c").string_at(1));
+  EXPECT_EQ(3, t.column("b").int_at(0));
+  EXPECT_EQ(8, t.column("d").int_at(1));
+  t.drop_column("a");
+  EXPECT_EQ("N", t.column("new").string_at(0));
+  ColumnBlock numeric = ColumnBlock::from_doubles({10.0, 11.0});
+  numeric.add_column(ColumnBlock::from_doubles({20.0, 21.0}));
+  t.add_block({"b", "new"}, numeric);
+  EXPECT_EQ((std::vector<std::string>{"b", "c", "d", "new"}), t.names());
+  EXPECT_EQ(8, t.column("d").int_at(1));
+  EXPECT_EQ("C", t.column("c").string_at(0));
+  EXPECT_DOUBLE_EQ(10.0, t.column("b").double_at(0));
+  EXPECT_DOUBLE_EQ(21.0, t.column("new").double_at(1));
+  t.consolidate();
+  EXPECT_EQ(8, t.column("d").int_at(1));
+  EXPECT_DOUBLE_EQ(21.0, t.column("new").double_at(1));
+}
+
+TEST(Table, ConsolidateColumnViews) {
+  ColumnBlock source = ColumnBlock::from_int64({1, 2});
+  source.add_column(ColumnBlock::from_int64({3, 4}, {0, 1}));
+  source.add_column(ColumnBlock::from_int64({5, 6}));
+  Table original;
+  original.add_block({"a", "b", "c"}, source);
+  Table selected = original.select({"c", "a", "b"});
+  ASSERT_EQ(3u, selected.blocks(ColumnType::Int64).size());
+  EXPECT_EQ(source.ints().data() + 4, selected.column("c").ints().data());
+  selected.consolidate();
+  ASSERT_EQ(1u, selected.blocks(ColumnType::Int64).size());
+  const auto &merged = selected.blocks(ColumnType::Int64)[0];
+  EXPECT_EQ((std::vector<int64_t>{5, 6, 1, 2, 3, 4}),
+            (std::vector<int64_t>(merged.ints().begin(), merged.ints().end())));
+  EXPECT_EQ((std::vector<uint8_t>{1, 1, 1, 1, 0, 1}),
+            (std::vector<uint8_t>(merged.valid().begin(), merged.valid().end())));
+  EXPECT_EQ((std::vector<std::string>{"c", "a", "b"}), selected.names());
+  EXPECT_TRUE(selected.column("b").is_null(0));
+  EXPECT_EQ(3u, original.blocks(ColumnType::Int64)[0].num_columns());
+  ColumnBlock old_b = original.column("b");
+  original.add_block({"c", "a", "b"}, original.blocks(ColumnType::Int64)[0]);
+  EXPECT_EQ((std::vector<std::string>{"a", "b", "c"}), original.names());
+  EXPECT_TRUE(original.column("a").is_null(0));
+  EXPECT_EQ(5, original.column("b").int_at(0));
+  EXPECT_EQ(1, original.column("c").int_at(0));
+  EXPECT_TRUE(old_b.is_null(0));
+  EXPECT_EQ(4, old_b.int_at(1));
+}
+
+TEST(Table, TypedBlocksAndLogicalOrder) {
+  Table t;
+  t.add_column("s", ColumnBlock::from_strings({"a", "b"}));
+  t.add_column("i", ColumnBlock::from_int64({1, 2}));
+  t.add_column("f", ColumnBlock::from_doubles({1.5, 2.5}));
+  t.add_column("s2", ColumnBlock::from_strings({"c", "d"}, {1, 0}));
+  t.add_column("d", ColumnBlock::from_timestamps({10, 20}));
+  t.add_column("i2", ColumnBlock::from_int64({3, 4}, {1, 0}));
+  t.add_column("d2", ColumnBlock::from_timestamps({30, 40}, {0, 1}));
+  t.add_column("f2", ColumnBlock::from_doubles({3.5, std::nan("")}));
+  const std::vector<std::string> names = {"s", "i", "f", "s2", "d", "i2", "d2", "f2"};
+  EXPECT_EQ(names, t.names());
+  for (auto type :
+       {ColumnType::String, ColumnType::Int64, ColumnType::Float64, ColumnType::DateTime})
+    EXPECT_EQ(2u, t.blocks(type).size());
+  t.consolidate();
+  for (auto type :
+       {ColumnType::String, ColumnType::Int64, ColumnType::Float64, ColumnType::DateTime}) {
+    ASSERT_EQ(1u, t.blocks(type).size());
+    EXPECT_EQ(2u, t.blocks(type)[0].num_columns());
+  }
+  const auto &ints = t.blocks(ColumnType::Int64)[0];
+  EXPECT_EQ((std::vector<int64_t>{1, 2, 3, 4}),
+            (std::vector<int64_t>(ints.ints().begin(), ints.ints().end())));
+  EXPECT_EQ((std::vector<uint8_t>{1, 1, 1, 0}),
+            (std::vector<uint8_t>(ints.valid().begin(), ints.valid().end())));
+  EXPECT_EQ(ints.ints().data() + 2, t.column("i2").ints().data());
+  const auto &strings_block = t.blocks(ColumnType::String)[0];
+  EXPECT_EQ(
+      (std::vector<std::string>{"a", "b", "c", "d"}),
+      (std::vector<std::string>(strings_block.strings().begin(), strings_block.strings().end())));
+  EXPECT_EQ((std::vector<uint8_t>{1, 1, 1, 0}),
+            (std::vector<uint8_t>(strings_block.valid().begin(), strings_block.valid().end())));
+  EXPECT_EQ(strings_block.strings().data() + 2, t.column("s2").strings().data());
+  const auto &timestamps = t.blocks(ColumnType::DateTime)[0];
+  EXPECT_EQ((std::vector<int64_t>{10, 20, 30, 40}),
+            (std::vector<int64_t>(timestamps.ints().begin(), timestamps.ints().end())));
+  EXPECT_EQ((std::vector<uint8_t>{1, 1, 0, 1}),
+            (std::vector<uint8_t>(timestamps.valid().begin(), timestamps.valid().end())));
+  const auto &floats = t.blocks(ColumnType::Float64)[0];
+  ASSERT_EQ(4u, floats.doubles().size());
+  EXPECT_DOUBLE_EQ(1.5, floats.doubles()[0]);
+  EXPECT_DOUBLE_EQ(2.5, floats.doubles()[1]);
+  EXPECT_DOUBLE_EQ(3.5, floats.doubles()[2]);
+  EXPECT_TRUE(std::isnan(floats.doubles()[3]));
+  for (size_t i = 0; i < names.size(); ++i) {
+    EXPECT_EQ(i, t.index_of(names[i]));
+    EXPECT_EQ(t.column(names[i]).get(0), t.column(i).get(0));
+  }
+  Table selected = t.select({"d", "s2", "i", "s"});
+  EXPECT_EQ((std::vector<std::string>{"d", "s2", "i", "s"}), selected.names());
+  EXPECT_EQ(2u, selected.blocks(ColumnType::String).size());
+  EXPECT_EQ("c", selected.column(1).string_at(0));
+  Table taken = t.take({1, 0, 1});
+  EXPECT_EQ(names, taken.names());
+  EXPECT_EQ("b", taken.column(0).string_at(0));
+  EXPECT_EQ(3, taken.column(5).int_at(1));
+  EXPECT_EQ(20, taken.column("d").int_at(2));
+  EXPECT_EQ(read_csv_string("s2,i\nc,1\n,2\n").to_string(), t.select({"s2", "i"}).to_string());
+  t.add_column("i", ColumnBlock::from_strings({"x", "y"}));
+  EXPECT_EQ(names, t.names());
+  EXPECT_EQ(3, t.column("i2").int_at(0));
+  EXPECT_TRUE(t.column("i2").is_null(1));
+  const auto remaining_mask = t.blocks(ColumnType::Int64)[0].valid();
+  EXPECT_EQ((std::vector<uint8_t>{1, 0}),
+            (std::vector<uint8_t>(remaining_mask.begin(), remaining_mask.end())));
+}
+
+TEST(Table, ReplaceAcrossTypedBlocks) {
+  const std::vector<ColumnBlock> columns = {
+      ColumnBlock::from_int64({1, 2}), ColumnBlock::from_doubles({1.5, 2.5}),
+      ColumnBlock::from_strings({"a", "b"}), ColumnBlock::from_timestamps({10, 20})};
+  for (const auto &source : columns) {
+    for (const auto &target : columns) {
+      Table t;
+      t.add_column("first", source);
+      t.add_column("middle", source);
+      t.add_column("last", source);
+      t.add_column("target", target);
+      t.add_column("first", target);
+      EXPECT_EQ((std::vector<std::string>{"first", "middle", "last", "target"}), t.names());
+      EXPECT_EQ(target.type(), t.column(0).type());
+      EXPECT_EQ(target.get(1), t.get(1, "first"));
+      EXPECT_EQ(source.get(0), t.get(0, "last"));
+      EXPECT_EQ(source.get(1), t.get(1, "middle"));
+      EXPECT_EQ(target.get(0), t.get(0, "target"));
+      const bool same = source.type() == target.type();
+      EXPECT_EQ(same ? 4u : 2u, t.blocks(target.type()).size());
+      EXPECT_EQ(same ? 4u : 2u, t.blocks(source.type()).size());
+      EXPECT_THROW(t.add_column("middle", ColumnBlock(target.type(), 3)), std::invalid_argument);
+      EXPECT_EQ(source.get(1), t.get(1, "middle"));
+      EXPECT_EQ(4u, t.num_columns());
+      Table copy = t;
+      copy.add_column("last", target);
+      EXPECT_EQ(source.get(0), t.get(0, "last"));
+      EXPECT_EQ(target.get(0), copy.get(0, "last"));
+    }
+  }
+}
+
+TEST(Table, DropFromTypedBlocks) {
+  Table t = read_csv_string("a,s,b,c,f\n1,x,2,3,1.5\n");
+  t.drop_column("a");
+  EXPECT_EQ((std::vector<std::string>{"s", "b", "c", "f"}), t.names());
+  EXPECT_EQ(3, t.column(2).int_at(0));
+  EXPECT_EQ(2u, t.blocks(ColumnType::Int64).size());
+  t.drop_column("b");
+  EXPECT_EQ(1u, t.index_of("c"));
+  EXPECT_EQ(3, t.column(1).int_at(0));
+  t.drop_column("c");
+  EXPECT_TRUE(t.blocks(ColumnType::Int64).empty());
+  EXPECT_FALSE(t.has_column("c"));
+  EXPECT_THROW(t.drop_column("c"), std::invalid_argument);
+  EXPECT_THROW(t.column("c"), std::invalid_argument);
+  t.add_column("new", ColumnBlock::from_int64({4}));
+  EXPECT_EQ(2u, t.index_of("new"));
+  EXPECT_EQ(4, t.column(2).int_at(0));
+  t.drop_column("s");
+  t.drop_column("f");
+  t.drop_column("new");
+  EXPECT_EQ(0u, t.num_columns());
+  t.add_column("new", ColumnBlock::from_strings({"a", "b"}));
+  EXPECT_EQ(2u, t.num_rows());
+  EXPECT_EQ("b", t.column(0).string_at(1));
+}
+
+TEST(Table, ColumnSnapshotsAndEmptyRows) {
+  ColumnBlock snapshot;
+  {
+    Table t;
+    t.add_column("a", ColumnBlock::from_int64({1, 2}));
+    t.add_column("b", ColumnBlock::from_int64({3, 4}, {1, 0}));
+    snapshot = t.column("b");
+    ColumnBlock changed = snapshot;
+    changed.set(0, int64_t(9));
+    EXPECT_EQ(int64_t(3), std::get<int64_t>(t.get(0, "b")));
+    t.add_column("b", changed);
+    t.drop_column("a");
+    EXPECT_EQ(int64_t(9), std::get<int64_t>(t.get(0, "b")));
+    EXPECT_THROW(t.add_column("bad", ColumnBlock(ColumnType::Int64, 2, 2)), std::invalid_argument);
+    EXPECT_EQ(1u, t.num_columns());
+    EXPECT_TRUE(t.blocks(ColumnType::String).empty());
+    Table no_columns = t.select({});
+    EXPECT_EQ(2u, no_columns.num_rows());
+    EXPECT_EQ(3u, no_columns.take({1, 1, 0}).num_rows());
+    EXPECT_EQ(4u, Table::concat({no_columns, no_columns}).num_rows());
+  }
+  EXPECT_EQ(int64_t(3), std::get<int64_t>(snapshot.get(0)));
+  EXPECT_TRUE(snapshot.is_null(1));
+  Table empty;
+  empty.add_column("a", ColumnBlock(ColumnType::Int64, 0));
+  empty.add_column("b", ColumnBlock(ColumnType::Int64, 0));
+  EXPECT_EQ(2u, empty.blocks(ColumnType::Int64).size());
+  empty.consolidate();
+  ASSERT_EQ(1u, empty.blocks(ColumnType::Int64).size());
+  EXPECT_EQ(2u, empty.blocks(ColumnType::Int64)[0].num_columns());
+  EXPECT_TRUE(empty.blocks(ColumnType::Int64)[0].ints().empty());
+  empty.add_column("a", ColumnBlock(ColumnType::String, 0));
+  EXPECT_EQ((std::vector<std::string>{"a", "b"}), empty.names());
+  EXPECT_EQ(1u, empty.blocks(ColumnType::Int64).size());
+  EXPECT_EQ(1u, empty.blocks(ColumnType::String).size());
+  empty.drop_column("a");
+  EXPECT_EQ(0u, empty.take({}).num_rows());
+  EXPECT_EQ(ColumnType::Int64, empty.column("b").type());
+}
+
+TEST(Frame, RejectMultiColumnBlocks) {
+  Frame frame;
+  frame.data.push_back(ColumnBlock(ColumnType::Int64, 2, 2));
+  EXPECT_THROW(frame.check(), std::runtime_error);
 }
 
 TEST(DataCube, FilterColumn) {
@@ -176,6 +553,21 @@ TEST(DataCube, LoadDuplicates) {
   DataCube cube2({t}, "date", {"version_.*", "model_.*"}, {"time_.*"}, {}, true);
   cube2.load();
   EXPECT_EQ(1u, cube2.shape().first);
+}
+
+TEST(DataCube, KeepLastDate) {
+  Table t = read_csv_string("date,model_name,time_latency\n"
+                            "2025/01/01,A,0.5\n2025/01/02,B,0.6\n,C,0.7\n");
+  DataCube cube({t}, "date", {"model_.*"}, {"time_.*"}, {}, false, {}, {}, true);
+  cube.load();
+  const ColumnBlock &dates = cube.data().column("date");
+  int64_t last;
+  ASSERT_TRUE(parse_timestamp("2025/01/02", &last));
+  EXPECT_EQ(last, dates.int_at(0));
+  EXPECT_EQ(last, dates.int_at(1));
+  EXPECT_TRUE(dates.is_null(2));
+  EXPECT_EQ(1u, cube.data().blocks(ColumnType::DateTime).size());
+  EXPECT_EQ(2u, cube.n_unique_for_key().at("date"));
 }
 
 TEST(DataCube, LoadTimeOutOfRange) {
