@@ -46,7 +46,9 @@ jobs:
           echo "CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL}" >> "$GITHUB_ENV"
 
       - name: Install dependencies
-        run: python -m pip install --require-hashes -r .github/requirements/build.txt
+        run: >-
+          python -m pip install cmake==4.5.1 nanobind==3.1.0 numpy==2.5.5 pandas==3.1.2
+          setuptools==84.2.1 openpyxl==3.1.5 matplotlib==3.11.2 pytest==9.2.0
 
       - name: Build the extension and run the C++ unit tests
         run: python setup.py build_ext --inplace --cpp-tests
@@ -72,7 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install CMake
-        run: python -m pip install --require-hashes -r .github/requirements/cmake.txt
+        run: python -m pip install cmake==4.5.1
       - name: Build, test, install and consume the C++ library
         shell: bash
         env:
@@ -109,20 +111,9 @@ jobs:
           python-version: "3.13"
       - name: Build and install the wheel
         run: |
-          python -m pip install --require-hashes -r .github/requirements/wheel-build.txt
+          python -m pip install build==1.6.1
           python -m build --wheel --outdir wheelhouse
-          python -m pip install --require-hashes -r .github/requirements/wheel-test.txt
-          python - <<'PY'
-          import hashlib
-          from pathlib import Path
-
-          wheel = next(Path("wheelhouse").glob("*.whl"))
-          digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
-          Path("wheelhouse/install.txt").write_text(
-              f"{wheel.as_posix()} --hash=sha256:{digest}\n"
-          )
-          PY
-          python -m pip install --no-deps --no-index --require-hashes -r wheelhouse/install.txt
+          python -m pip install wheelhouse/*.whl numpy==2.5.5 pandas==3.1.2 pytest==9.2.0 openpyxl==3.1.5 matplotlib==3.11.2
       - name: Run Python unit tests against the installed wheel
         env:
           MPLBACKEND: Agg

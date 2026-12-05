@@ -25,7 +25,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install clang-format
-        run: python -m pip install --require-hashes -r .github/requirements/quality.txt
+        run: pip install clang-format==22.1.8
       - name: Check C++ formatting
         run: |
           git ls-files '*.cc' '*.h' | xargs clang-format --dry-run --Werror

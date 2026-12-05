@@ -1,6 +1,0 @@
-# Compile with uv pip compile --generate-hashes --universal --python-version 3.12.
-pytest
-openpyxl
-matplotlib
-numpy>=2.0
-pandas>=2.2

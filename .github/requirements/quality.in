@@ -1,5 +1,0 @@
-# Compile with uv pip compile --generate-hashes --universal --python-version 3.12.
-black==26.10.1
-ruff==0.17.6
-clang-format==22.1.8
-codespell==2.4.3
