@@ -256,7 +256,13 @@ void ColumnBlock::detach() {
     storage_size = storage_->string_codes.size();
     break;
   }
-  if (storage_.use_count() == 1 && offset_ == 0 && storage_size == num_rows_ * num_columns_)
+  const size_t cells = num_rows_ * num_columns_;
+  const size_t dictionary_size = string_dictionary_size();
+  // Rebuild once enough entries are necessarily unused, amortizing the cost
+  // over mutations. Count cells as an upper bound on live dictionary entries.
+  const bool compact =
+      dictionary_size > cells && dictionary_size - cells > std::max(cells, size_t{64});
+  if (storage_.use_count() == 1 && offset_ == 0 && storage_size == cells && !compact)
     return;
 
   auto copy = std::make_shared<Storage>();

@@ -175,6 +175,15 @@ TEST(ColumnBlock, StringDictionaryAndSnapshots) {
   EXPECT_TRUE(encoded.cast(ColumnType::Float64).is_null(1));
 }
 
+TEST(ColumnBlock, StringDictionaryCompactsAfterOverwrites) {
+  ColumnBlock block = ColumnBlock::from_strings({"keep", "replace"});
+  for (int i = 0; i < 200; ++i)
+    block.set(1, std::to_string(i));
+  EXPECT_LT(block.string_dictionary_size(), 200u);
+  EXPECT_EQ("keep", block.string_at(0));
+  EXPECT_EQ("199", block.string_at(1));
+}
+
 TEST(ColumnBlock, ColumnMajorAndCopyOnWrite) {
   ColumnBlock block(ColumnType::Int64, 3, 2);
   block.set(0, 0, int64_t(10));
