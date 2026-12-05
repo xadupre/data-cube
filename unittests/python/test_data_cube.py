@@ -12,6 +12,20 @@ from data_cube import ColumnBlock, ColumnType, Table, column_to_numpy, to_column
 
 
 class TestColumnBlock(unittest.TestCase):
+    def test_string_blocks_keep_decoded_values_and_missing_mask(self):
+        table = Table()
+        table.add_column("a", ColumnBlock.from_strings(["x", None, "x"]))
+        table.add_column("b", ColumnBlock.from_strings(["", "x", None]))
+        table.consolidate(ColumnType.String)
+        block = table.blocks(ColumnType.String)[0]
+        self.assertEqual(["x", None, "x", "", "x", None], block.to_list())
+        self.assertEqual([1, 0, 1, 1, 1, 0], block.valid().tolist())
+
+        snapshot = table.column("b")
+        snapshot.set(1, "new")
+        self.assertEqual(["", "new", None], snapshot.to_list())
+        self.assertEqual(["", "x", None], table.column("b").to_list())
+
     def test_column_major_and_snapshots(self):
         block = ColumnBlock(ColumnType.Int64, 2, 2)
         block.set(0, 0, 1)

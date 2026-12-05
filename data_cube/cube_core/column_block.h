@@ -18,7 +18,8 @@ namespace data_cube {
 /**
  * A homogeneous block of columns stored column-major. Values for column c begin
  * at c * num_rows(); validity masks use the same layout. Float64 uses NaN for
- * missing values, the other types use a validity mask.
+ * missing values, String uses dictionary code -1, and Int64 and DateTime use
+ * a validity mask.
  *
  * A single-column block can be used as an individual column. Copies and
  * column() slices share storage until modified, then detach on write.
@@ -70,7 +71,7 @@ public:
   double as_double(size_t row) const;
   /// Returns a value as a double, NaN if missing or not a number.
   double as_double(size_t row, size_t column) const;
-  /// Returns a string in a single-column String block.
+  /// Returns a string in a single-column String block, or an empty string if missing.
   const std::string &string_at(size_t row) const;
   /// Returns an integer in a single-column Int64 or DateTime block.
   int64_t int_at(size_t row) const;
@@ -112,9 +113,11 @@ public:
   std::span<const double> doubles() const;
   /// Contiguous integer values in column-major order (Int64 or DateTime).
   std::span<const int64_t> ints() const;
-  /// Contiguous string values in column-major order.
-  std::span<const std::string> strings() const;
-  /// Contiguous validity mask in column-major order, empty for Float64.
+  /// Contiguous string dictionary codes in column-major order (-1 means missing).
+  std::span<const int32_t> string_codes() const;
+  /// Number of unique strings in the backing dictionary, including unused entries.
+  size_t string_dictionary_size() const;
+  /// Contiguous validity mask in column-major order (Int64 or DateTime).
   std::span<const uint8_t> valid() const;
 
 private:
@@ -123,6 +126,7 @@ private:
 
   static ColumnBlock merge(const std::vector<ColumnBlock> &blocks);
   size_t index_of(size_t row, size_t column) const;
+  bool is_null_at(size_t index) const;
   void require_single_column() const;
   void detach();
   void promote_for(const Value &value);

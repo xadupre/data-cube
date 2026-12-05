@@ -9,20 +9,14 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
-#include <string_view>
 #include <unordered_map>
 #include <utility>
 
 namespace data_cube {
 
-struct ColumnBlock::Storage {
-  std::vector<double> doubles;
-  std::vector<int64_t> ints;
-  std::vector<std::string> strings;
-  std::vector<uint8_t> valid;
-};
-
 namespace {
+
+constexpr int32_t missing_string = -1;
 
 size_t checked_cells(size_t rows, size_t columns) {
   if (columns != 0 && rows > std::numeric_limits<size_t>::max() / columns)
@@ -51,6 +45,63 @@ template <typename T> void reserve_for(std::vector<T> &values, size_t size) {
 
 } // namespace
 
+struct ColumnBlock::Storage {
+  Storage() = default;
+  Storage(const Storage &) = delete;
+  Storage &operator=(const Storage &) = delete;
+
+  std::vector<double> doubles;
+  std::vector<int64_t> ints;
+  std::vector<int32_t> string_codes;
+  std::vector<uint8_t> valid;
+
+  std::unordered_map<std::string, int32_t> codes_by_string;
+  // Map keys own the strings; their addresses are stable across insertions and rehashes.
+  std::vector<const std::string *> strings_by_code;
+
+  int32_t intern(const std::string &value) {
+    auto it = codes_by_string.find(value);
+    if (it != codes_by_string.end())
+      return it->second;
+    const size_t size = strings_by_code.size();
+    if (size > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+      throw std::length_error("ColumnBlock has too many distinct strings.");
+    reserve_for(strings_by_code, size + 1);
+    const int32_t code = static_cast<int32_t>(size);
+    it = codes_by_string.try_emplace(value, code).first;
+    strings_by_code.push_back(&it->first);
+    return code;
+  }
+
+  int32_t encode(const Value &value) {
+    if (data_cube::is_null(value))
+      return missing_string;
+    if (const auto *str = std::get_if<std::string>(&value))
+      return intern(*str);
+    return intern(value_to_string(value));
+  }
+
+  const std::string &string_for(int32_t code) const { return *strings_by_code[code]; }
+
+  std::vector<int32_t> remap(const ColumnBlock &src) {
+    const auto codes = src.string_codes();
+    std::vector<int32_t> result;
+    result.reserve(codes.size());
+    std::unordered_map<int32_t, int32_t> mapped;
+    for (int32_t code : codes) {
+      if (code == missing_string) {
+        result.push_back(missing_string);
+      } else {
+        auto [it, inserted] = mapped.try_emplace(code);
+        if (inserted)
+          it->second = intern(src.storage_->string_for(code));
+        result.push_back(it->second);
+      }
+    }
+    return result;
+  }
+};
+
 ColumnBlock::ColumnBlock() : ColumnBlock(ColumnType::Float64) {}
 
 ColumnBlock::ColumnBlock(ColumnType type, size_t num_rows, size_t num_columns)
@@ -67,8 +118,7 @@ ColumnBlock::ColumnBlock(ColumnType type, size_t num_rows, size_t num_columns)
     storage_->valid.assign(n, 0);
     break;
   case ColumnType::String:
-    storage_->strings.assign(n, std::string());
-    storage_->valid.assign(n, 0);
+    storage_->string_codes.assign(n, missing_string);
     break;
   default:
     throw std::invalid_argument("Invalid ColumnBlock type.");
@@ -91,10 +141,12 @@ ColumnBlock ColumnBlock::from_int64(std::vector<int64_t> values, std::vector<uin
 }
 
 ColumnBlock ColumnBlock::from_strings(std::vector<std::string> values, std::vector<uint8_t> valid) {
-  ColumnBlock c(ColumnType::String, 0);
-  c.num_rows_ = values.size();
-  c.storage_->valid = full_mask(values.size(), std::move(valid));
-  c.storage_->strings = std::move(values);
+  if (!valid.empty() && valid.size() != values.size())
+    throw std::invalid_argument("The validity mask and the values must have the same size.");
+  ColumnBlock c(ColumnType::String, values.size());
+  for (size_t i = 0; i < values.size(); ++i)
+    if (valid.empty() || valid[i])
+      c.storage_->string_codes[i] = c.storage_->intern(values[i]);
   return c;
 }
 
@@ -175,14 +227,17 @@ std::span<const int64_t> ColumnBlock::ints() const {
   return std::span<const int64_t>(storage_->ints).subspan(offset_, num_rows_ * num_columns_);
 }
 
-std::span<const std::string> ColumnBlock::strings() const {
+std::span<const int32_t> ColumnBlock::string_codes() const {
   if (type_ != ColumnType::String)
     return {};
-  return std::span<const std::string>(storage_->strings).subspan(offset_, num_rows_ * num_columns_);
+  return std::span<const int32_t>(storage_->string_codes)
+      .subspan(offset_, num_rows_ * num_columns_);
 }
 
+size_t ColumnBlock::string_dictionary_size() const { return storage_->strings_by_code.size(); }
+
 std::span<const uint8_t> ColumnBlock::valid() const {
-  if (type_ == ColumnType::Float64)
+  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime)
     return {};
   return std::span<const uint8_t>(storage_->valid).subspan(offset_, num_rows_ * num_columns_);
 }
@@ -198,23 +253,28 @@ void ColumnBlock::detach() {
     storage_size = storage_->ints.size();
     break;
   case ColumnType::String:
-    storage_size = storage_->strings.size();
+    storage_size = storage_->string_codes.size();
     break;
   }
-  if (storage_.use_count() == 1 && offset_ == 0 && storage_size == num_rows_ * num_columns_)
+  const size_t cells = num_rows_ * num_columns_;
+  const size_t dictionary_size = string_dictionary_size();
+  // Rebuild once enough entries are necessarily unused, amortizing the cost
+  // over mutations. Count cells as an upper bound on live dictionary entries.
+  const bool compact =
+      dictionary_size > cells && dictionary_size - cells > std::max(cells, size_t{64});
+  if (storage_.use_count() == 1 && offset_ == 0 && storage_size == cells && !compact)
     return;
 
   auto copy = std::make_shared<Storage>();
   const auto d = doubles();
   const auto i = ints();
-  const auto s = strings();
   const auto v = valid();
   if (!d.empty())
     copy->doubles.assign(d.begin(), d.end());
   if (!i.empty())
     copy->ints.assign(i.begin(), i.end());
-  if (!s.empty())
-    copy->strings.assign(s.begin(), s.end());
+  if (type_ == ColumnType::String)
+    copy->string_codes = copy->remap(*this);
   if (!v.empty())
     copy->valid.assign(v.begin(), v.end());
   storage_ = std::move(copy);
@@ -227,8 +287,15 @@ bool ColumnBlock::is_null(size_t row) const {
 }
 
 bool ColumnBlock::is_null(size_t row, size_t column) const {
-  const size_t i = index_of(row, column);
-  return type_ == ColumnType::Float64 ? std::isnan(storage_->doubles[i]) : storage_->valid[i] == 0;
+  return is_null_at(index_of(row, column));
+}
+
+bool ColumnBlock::is_null_at(size_t index) const {
+  if (type_ == ColumnType::Float64)
+    return std::isnan(storage_->doubles[index]);
+  if (type_ == ColumnType::String)
+    return storage_->string_codes[index] == missing_string;
+  return storage_->valid[index] == 0;
 }
 
 size_t ColumnBlock::null_count() const {
@@ -236,6 +303,9 @@ size_t ColumnBlock::null_count() const {
   if (type_ == ColumnType::Float64) {
     for (double value : doubles())
       n += std::isnan(value) ? 1 : 0;
+  } else if (type_ == ColumnType::String) {
+    const auto codes = string_codes();
+    n = static_cast<size_t>(std::count(codes.begin(), codes.end(), missing_string));
   } else {
     for (uint8_t value : valid())
       n += value == 0 ? 1 : 0;
@@ -250,7 +320,7 @@ Value ColumnBlock::get(size_t row) const {
 
 Value ColumnBlock::get(size_t row, size_t column) const {
   const size_t i = index_of(row, column);
-  if (type_ == ColumnType::Float64 ? std::isnan(storage_->doubles[i]) : storage_->valid[i] == 0)
+  if (is_null_at(i))
     return std::monostate{};
   switch (type_) {
   case ColumnType::Float64:
@@ -258,7 +328,7 @@ Value ColumnBlock::get(size_t row, size_t column) const {
   case ColumnType::Int64:
     return storage_->ints[i];
   case ColumnType::String:
-    return storage_->strings[i];
+    return storage_->string_for(storage_->string_codes[i]);
   case ColumnType::DateTime:
     return Timestamp{storage_->ints[i]};
   }
@@ -274,16 +344,17 @@ double ColumnBlock::as_double(size_t row, size_t column) const {
   const size_t i = index_of(row, column);
   if (type_ == ColumnType::Float64)
     return storage_->doubles[i];
-  if (storage_->valid[i] == 0)
-    return std::nan("");
-  return type_ == ColumnType::Int64 ? static_cast<double>(storage_->ints[i]) : std::nan("");
+  return type_ == ColumnType::Int64 && !is_null_at(i) ? static_cast<double>(storage_->ints[i])
+                                                      : std::nan("");
 }
 
 const std::string &ColumnBlock::string_at(size_t row) const {
   require_single_column();
   if (type_ != ColumnType::String)
     throw std::invalid_argument("string_at requires a String block.");
-  return storage_->strings[index_of(row, 0)];
+  const int32_t code = storage_->string_codes[index_of(row, 0)];
+  static const std::string empty;
+  return code == missing_string ? empty : storage_->string_for(code);
 }
 
 int64_t ColumnBlock::int_at(size_t row) const {
@@ -346,10 +417,7 @@ void ColumnBlock::push_back(const Value &value) {
     storage_->valid.push_back(null ? 0 : 1);
     break;
   case ColumnType::String:
-    reserve_for(storage_->strings, new_size);
-    reserve_for(storage_->valid, new_size);
-    storage_->strings.push_back(null ? std::string() : value_to_string(value));
-    storage_->valid.push_back(null ? 0 : 1);
+    storage_->string_codes.push_back(storage_->encode(value));
     break;
   }
   num_rows_ = new_size;
@@ -379,8 +447,7 @@ void ColumnBlock::set(size_t row, size_t column, const Value &value) {
     storage_->valid[i] = null ? 0 : 1;
     break;
   case ColumnType::String:
-    storage_->strings[i] = null ? std::string() : value_to_string(value);
-    storage_->valid[i] = null ? 0 : 1;
+    storage_->string_codes[i] = storage_->encode(value);
     break;
   }
 }
@@ -421,12 +488,9 @@ void ColumnBlock::append(const ColumnBlock &other) {
     break;
   }
   case ColumnType::String: {
-    const auto values = src.strings();
-    const auto valid = src.valid();
-    reserve_for(storage_->strings, new_size);
-    reserve_for(storage_->valid, new_size);
-    storage_->strings.insert(storage_->strings.end(), values.begin(), values.end());
-    storage_->valid.insert(storage_->valid.end(), valid.begin(), valid.end());
+    const auto codes = storage_->remap(src);
+    reserve_for(storage_->string_codes, new_size);
+    storage_->string_codes.insert(storage_->string_codes.end(), codes.begin(), codes.end());
     break;
   }
   }
@@ -467,12 +531,9 @@ void ColumnBlock::add_column(const ColumnBlock &column) {
     break;
   }
   case ColumnType::String: {
-    const auto values = src.strings();
-    const auto valid = src.valid();
-    reserve_for(storage_->strings, new_size);
-    reserve_for(storage_->valid, new_size);
-    storage_->strings.insert(storage_->strings.end(), values.begin(), values.end());
-    storage_->valid.insert(storage_->valid.end(), valid.begin(), valid.end());
+    const auto codes = storage_->remap(src);
+    reserve_for(storage_->string_codes, new_size);
+    storage_->string_codes.insert(storage_->string_codes.end(), codes.begin(), codes.end());
     break;
   }
   }
@@ -506,10 +567,8 @@ void ColumnBlock::replace_column(size_t index, const ColumnBlock &column) {
     break;
   }
   case ColumnType::String: {
-    const auto values = src.strings();
-    const auto valid = src.valid();
-    std::copy(values.begin(), values.end(), storage_->strings.begin() + offset);
-    std::copy(valid.begin(), valid.end(), storage_->valid.begin() + offset);
+    const auto codes = storage_->remap(src);
+    std::copy(codes.begin(), codes.end(), storage_->string_codes.begin() + offset);
     break;
   }
   }
@@ -543,14 +602,10 @@ void ColumnBlock::drop_column(size_t index) {
     storage_->valid.resize(last);
     break;
   case ColumnType::String:
-    if (index + 1 != num_columns_) {
-      std::move(storage_->strings.begin() + last, storage_->strings.end(),
-                storage_->strings.begin() + dst);
-      std::move(storage_->valid.begin() + last, storage_->valid.end(),
-                storage_->valid.begin() + dst);
-    }
-    storage_->strings.resize(last);
-    storage_->valid.resize(last);
+    if (index + 1 != num_columns_)
+      std::move(storage_->string_codes.begin() + last, storage_->string_codes.end(),
+                storage_->string_codes.begin() + dst);
+    storage_->string_codes.resize(last);
     break;
   }
   --num_columns_;
@@ -589,10 +644,8 @@ ColumnBlock ColumnBlock::merge(const std::vector<ColumnBlock> &blocks) {
         break;
       }
       case ColumnType::String: {
-        const auto values = block.strings();
-        const auto mask = block.valid();
-        std::copy(values.begin(), values.end(), result.storage_->strings.begin() + offset);
-        std::copy(mask.begin(), mask.end(), result.storage_->valid.begin() + offset);
+        const auto codes = result.storage_->remap(block);
+        std::copy(codes.begin(), codes.end(), result.storage_->string_codes.begin() + offset);
         break;
       }
       }
@@ -620,10 +673,12 @@ ColumnBlock ColumnBlock::take(const std::vector<size_t> &rows) const {
         result.storage_->ints[dst] = storage_->ints[src];
         result.storage_->valid[dst] = storage_->valid[src];
         break;
-      case ColumnType::String:
-        result.storage_->strings[dst] = storage_->strings[src];
-        result.storage_->valid[dst] = storage_->valid[src];
+      case ColumnType::String: {
+        const int32_t code = storage_->string_codes[src];
+        if (code != missing_string)
+          result.storage_->string_codes[dst] = result.storage_->intern(storage_->string_for(code));
         break;
+      }
       }
     }
   }
@@ -642,15 +697,14 @@ ColumnBlock ColumnBlock::cast(ColumnType type) const {
       const size_t dst = column * num_rows_ + row;
       switch (type) {
       case ColumnType::String:
-        result.storage_->strings[dst] = value_to_string(get(row, column));
-        result.storage_->valid[dst] = 1;
+        result.storage_->string_codes[dst] = result.storage_->encode(get(row, column));
         break;
       case ColumnType::Float64:
         if (type_ == ColumnType::String) {
+          const auto &str = storage_->string_for(storage_->string_codes[src]);
           double d;
-          if (!parse_double(storage_->strings[src], &d))
-            throw std::invalid_argument("Unable to convert '" + storage_->strings[src] +
-                                        "' into a float.");
+          if (!parse_double(str, &d))
+            throw std::invalid_argument("Unable to convert '" + str + "' into a float.");
           result.storage_->doubles[dst] = d;
         } else {
           result.storage_->doubles[dst] = static_cast<double>(storage_->ints[src]);
@@ -659,10 +713,10 @@ ColumnBlock ColumnBlock::cast(ColumnType type) const {
       case ColumnType::Int64:
       case ColumnType::DateTime:
         if (type_ == ColumnType::String) {
+          const auto &str = storage_->string_for(storage_->string_codes[src]);
           int64_t v;
-          if (type == ColumnType::DateTime ? !parse_timestamp(storage_->strings[src], &v)
-                                           : !parse_int64(storage_->strings[src], &v))
-            throw std::invalid_argument("Unable to convert '" + storage_->strings[src] + "' into " +
+          if (type == ColumnType::DateTime ? !parse_timestamp(str, &v) : !parse_int64(str, &v))
+            throw std::invalid_argument("Unable to convert '" + str + "' into " +
                                         std::string(column_type_name(type)) + ".");
           result.storage_->ints[dst] = v;
         } else if (type_ == ColumnType::Float64) {
@@ -699,7 +753,8 @@ int ColumnBlock::compare(size_t i, size_t j) const {
     return storage_->ints[a] < storage_->ints[b] ? -1
                                                  : (storage_->ints[a] > storage_->ints[b] ? 1 : 0);
   case ColumnType::String: {
-    const int c = storage_->strings[a].compare(storage_->strings[b]);
+    const int c = storage_->string_for(storage_->string_codes[a])
+                      .compare(storage_->string_for(storage_->string_codes[b]));
     return c < 0 ? -1 : (c > 0 ? 1 : 0);
   }
   }
@@ -751,15 +806,14 @@ size_t ColumnBlock::factorize(std::vector<int64_t> *codes) const {
     break;
   }
   case ColumnType::String: {
-    const auto values = strings();
-    const auto mask = valid();
-    std::unordered_map<std::string_view, int64_t> map;
+    const auto values = string_codes();
+    std::unordered_map<int32_t, int64_t> map;
     for (size_t i = 0; i < num_rows_; ++i) {
-      if (!mask[i]) {
+      if (values[i] == missing_string) {
         handle_null(i);
         continue;
       }
-      auto [it, inserted] = map.try_emplace(std::string_view(values[i]), next);
+      auto [it, inserted] = map.try_emplace(values[i], next);
       if (inserted)
         ++next;
       (*codes)[i] = it->second;
@@ -774,11 +828,9 @@ bool ColumnBlock::strings_are_numbers() const {
   require_single_column();
   if (type_ != ColumnType::String)
     return false;
-  const auto values = strings();
-  const auto mask = valid();
   double d;
-  for (size_t i = 0; i < num_rows_; ++i)
-    if (mask[i] && !parse_double(values[i], &d))
+  for (int32_t code : string_codes())
+    if (code != missing_string && !parse_double(storage_->string_for(code), &d))
       return false;
   return true;
 }
