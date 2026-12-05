@@ -77,7 +77,7 @@ jobs:
         run: sudo apt-get install -y clang llvm ninja-build
 
       - name: Install CMake
-        run: python -m pip install "cmake>=3.26"
+        run: python -m pip install cmake==4.5.1
 
       - name: Configure fuzz build (Clang + libFuzzer + ASan + UBSan)
         env:
