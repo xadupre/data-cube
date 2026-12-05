@@ -121,6 +121,75 @@ class TestDataCube(ExtTestCase):
         self.assertEqual([dates[0], dates[0]], latest.data["date"].tolist())
         self.assertEqual(Timestamp(dates[0].value), latest.cpp.data.column("date")[0])
 
+    def test_sbs_duration_metrics(self):
+        df = pandas.DataFrame(
+            {
+                "date": pandas.to_datetime(["2025-01-01"] * 4 + ["2025-01-02"] * 4),
+                "run": ["A", "B", "A", "B"] * 2,
+                "model": ["M1", "M1", "M2", "M2"] * 2,
+                "elapsed": np.array(
+                    [10, 5, 14, np.iinfo(np.int64).min, 20, 25, np.iinfo(np.int64).min, 28],
+                    dtype="timedelta64[ns]",
+                ),
+                "score": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            }
+        )
+        configs = dict(A=dict(run="A"), B=dict(run="B"))
+
+        duration_cube = DataCube(
+            df, keys=["run", "model"], values=["elapsed"], time="date"
+        ).load()
+        raw, agg, col = duration_cube.sbs(configs)
+        self.assertIn("elapsed", raw.index.get_level_values("METRICS"))
+        self.assertIn("elapsed", agg.index.get_level_values("METRICS"))
+        self.assertEqual(
+            pandas.Timedelta(12, unit="ns"),
+            agg.loc[(pandas.Timestamp("2025-01-01"), "elapsed"), ("A", "A")],
+        )
+        self.assertEqual(
+            pandas.Timedelta(5, unit="ns"),
+            agg.loc[(pandas.Timestamp("2025-01-01"), "elapsed"), ("B", "B")],
+        )
+        self.assertEqual(
+            pandas.Timedelta(20, unit="ns"),
+            agg.loc[(pandas.Timestamp("2025-01-02"), "elapsed"), ("A", "A")],
+        )
+        self.assertEqual(
+            pandas.Timedelta(26, unit="ns"),
+            agg.loc[(pandas.Timestamp("2025-01-02"), "elapsed"), ("B", "B")],
+        )
+        elapsed = col.xs("elapsed", axis=1, level="METRICS")
+        elapsed_a = elapsed["A"].iloc[:, 0]
+        self.assertEqual("timedelta64[ns]", str(elapsed_a.dtype))
+        np.testing.assert_array_equal(
+            np.array([10, 20, 14, np.iinfo(np.int64).min], dtype="timedelta64[ns]"),
+            elapsed_a.to_numpy(),
+        )
+        self.assertEqual(
+            1, col.loc[("M2", pandas.Timestamp("2025-01-01")), ("elapsed", "A∧∅B", "")]
+        )
+        self.assertEqual(
+            pandas.Timedelta(0, unit="ns"),
+            col.loc[("M2", pandas.Timestamp("2025-01-01")), ("elapsed", "A*(A∧B)", "")],
+        )
+        self.assertEqual(
+            1, col.loc[("M2", pandas.Timestamp("2025-01-02")), ("elapsed", "∅A∧B", "")]
+        )
+        self.assertEqual(
+            pandas.Timedelta(0, unit="ns"),
+            col.loc[("M2", pandas.Timestamp("2025-01-02")), ("elapsed", "B*(A∧B)", "")],
+        )
+
+        mixed_cube = DataCube(
+            df, keys=["run", "model"], values=["elapsed", "score"], time="date"
+        ).load()
+        raw, agg, col = mixed_cube.sbs(configs)
+        for frame in (raw, agg):
+            self.assertIn("elapsed", frame.index.get_level_values("METRICS"))
+            self.assertIn("score", frame.index.get_level_values("METRICS"))
+        elapsed = col.xs("elapsed", axis=1, level="METRICS")
+        self.assertEqual("timedelta64[ns]", str(elapsed["A"].iloc[:, 0].dtype))
+
     def test_temporal_index_with_missing_date(self):
         df = pandas.DataFrame(
             {

@@ -987,9 +987,9 @@ SideBySide DataCube::sbs(
 
   std::vector<size_t> mean_columns;
   for (size_t c = 0; c < view_res.num_columns(); ++c)
-    if (view_res.data[c].is_numeric())
+    if (view_res.data[c].is_numeric() || view_res.data[c].type() == ColumnType::Duration)
       mean_columns.push_back(c);
-  require(!mean_columns.empty(), "No numerical columns in the view");
+  require(!mean_columns.empty(), "No numerical or duration columns in the view");
   view_res = view_res.select_columns(mean_columns);
   const size_t n_mean = view_res.num_columns();
   std::set<std::string> metric_set;
@@ -1042,23 +1042,43 @@ SideBySide DataCube::sbs(
           continue;
         const ColumnBlock &si = view_res.data[static_cast<size_t>(ci)];
         const ColumnBlock &sj = view_res.data[static_cast<size_t>(cj)];
+        const bool duration =
+            si.type() == ColumnType::Duration || sj.type() == ColumnType::Duration;
+        require(!duration ||
+                    (si.type() == ColumnType::Duration && sj.type() == ColumnType::Duration),
+                "Metric '" + m + "' has inconsistent types for configurations '" +
+                    configs[i].first + "' and '" + configs[j].first + "'");
         const std::string &n1 = configs[i].first;
         const std::string &n2 = configs[j].first;
         std::vector<int64_t> nn(nr), nv(nr), vn(nr), vv(nr), lt(nr), eq(nr), gt(nr);
         std::vector<double> pi(nr), pj(nr);
+        std::vector<int64_t> pi_duration(nr), pj_duration(nr);
+        std::vector<uint8_t> pi_valid(nr), pj_valid(nr);
         for (size_t r = 0; r < nr; ++r) {
-          const double a = si.as_double(r), b = sj.as_double(r);
-          const bool an = std::isnan(a), bn = std::isnan(b);
+          const bool an = si.is_null(r), bn = sj.is_null(r);
           nn[r] = an && bn;
           nv[r] = an && !bn;
           vn[r] = !an && bn;
           vv[r] = !an && !bn;
-          lt[r] = a < b;
-          eq[r] = a == b;
-          gt[r] = a > b;
-          const double mask = (!an && !bn) ? 1.0 : 0.0;
-          pi[r] = a * mask;
-          pj[r] = b * mask;
+          if (duration) {
+            const int64_t a = an ? 0 : si.int_at(r);
+            const int64_t b = bn ? 0 : sj.int_at(r);
+            lt[r] = !an && !bn && a < b;
+            eq[r] = !an && !bn && a == b;
+            gt[r] = !an && !bn && a > b;
+            pi_duration[r] = !an && !bn ? a : 0;
+            pj_duration[r] = !an && !bn ? b : 0;
+            pi_valid[r] = !an;
+            pj_valid[r] = !bn;
+          } else {
+            const double a = si.as_double(r), b = sj.as_double(r);
+            lt[r] = a < b;
+            eq[r] = a == b;
+            gt[r] = a > b;
+            const double mask = (!an && !bn) ? 1.0 : 0.0;
+            pi[r] = a * mask;
+            pj[r] = b * mask;
+          }
         }
         const std::string e = "\xe2\x88\x85"; // empty set
         const std::string w = "\xe2\x88\xa7"; // logical and
@@ -1069,8 +1089,15 @@ SideBySide DataCube::sbs(
         add_column(m, n1 + "<" + n2, ColumnBlock::from_int64(lt));
         add_column(m, n1 + "==" + n2, ColumnBlock::from_int64(eq));
         add_column(m, n1 + ">" + n2, ColumnBlock::from_int64(gt));
-        add_column(m, n1 + "*(" + n1 + w + n2 + ")", ColumnBlock::from_doubles(pi));
-        add_column(m, n2 + "*(" + n1 + w + n2 + ")", ColumnBlock::from_doubles(pj));
+        if (duration) {
+          add_column(m, n1 + "*(" + n1 + w + n2 + ")",
+                     ColumnBlock::from_durations(std::move(pi_duration), std::move(pi_valid)));
+          add_column(m, n2 + "*(" + n1 + w + n2 + ")",
+                     ColumnBlock::from_durations(std::move(pj_duration), std::move(pj_valid)));
+        } else {
+          add_column(m, n1 + "*(" + n1 + w + n2 + ")", ColumnBlock::from_doubles(pi));
+          add_column(m, n2 + "*(" + n1 + w + n2 + ")", ColumnBlock::from_doubles(pj));
+        }
       }
     }
   }
