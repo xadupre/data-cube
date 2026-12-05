@@ -5,7 +5,9 @@
 #include "cube_core/frame.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -48,6 +50,101 @@ std::pair<int64_t, int64_t> temporal_divmod(const ColumnBlock &column, const siz
   return {q, r};
 }
 
+// Exact temporal variance numerators and integer boundaries can require 256 bits.
+struct UInt256 {
+  std::array<uint32_t, 8> words{};
+};
+
+UInt256 uint256(uint64_t value) {
+  UInt256 result;
+  result.words[0] = static_cast<uint32_t>(value);
+  result.words[1] = static_cast<uint32_t>(value >> 32);
+  return result;
+}
+
+UInt256 add(const UInt256 &a, const UInt256 &b) {
+  UInt256 result;
+  uint64_t carry = 0;
+  for (size_t i = 0; i < result.words.size(); ++i) {
+    const uint64_t sum = static_cast<uint64_t>(a.words[i]) + b.words[i] + carry;
+    result.words[i] = static_cast<uint32_t>(sum);
+    carry = sum >> 32;
+  }
+  return result;
+}
+
+UInt256 subtract(const UInt256 &a, const UInt256 &b) {
+  UInt256 result;
+  uint64_t borrow = 0;
+  for (size_t i = 0; i < result.words.size(); ++i) {
+    const uint64_t subtrahend = static_cast<uint64_t>(b.words[i]) + borrow;
+    result.words[i] = static_cast<uint32_t>(static_cast<uint64_t>(a.words[i]) - subtrahend);
+    borrow = static_cast<uint64_t>(a.words[i]) < subtrahend;
+  }
+  return result;
+}
+
+UInt256 multiply(const UInt256 &a, const UInt256 &b) {
+  UInt256 result;
+  for (size_t i = 0; i < result.words.size(); ++i) {
+    uint64_t carry = 0;
+    for (size_t j = 0; i + j < result.words.size(); ++j) {
+      const uint64_t product =
+          static_cast<uint64_t>(a.words[i]) * b.words[j] + result.words[i + j] + carry;
+      result.words[i + j] = static_cast<uint32_t>(product);
+      carry = product >> 32;
+    }
+  }
+  return result;
+}
+
+bool less_equal(const UInt256 &a, const UInt256 &b) {
+  for (size_t i = a.words.size(); i-- > 0;) {
+    if (a.words[i] != b.words[i])
+      return a.words[i] < b.words[i];
+  }
+  return true;
+}
+
+int64_t exact_temporal_std(const ColumnBlock &column, const std::vector<size_t> &valid) {
+  UInt256 positive_sum, negative_sum, sum_squares;
+  const int64_t origin = column.int_at(valid.front());
+  for (size_t row : valid) {
+    const int64_t value = column.int_at(row);
+    const uint64_t magnitude = value >= origin
+                                   ? static_cast<uint64_t>(value) - static_cast<uint64_t>(origin)
+                                   : static_cast<uint64_t>(origin) - static_cast<uint64_t>(value);
+    if (value >= origin)
+      positive_sum = add(positive_sum, uint256(magnitude));
+    else
+      negative_sum = add(negative_sum, uint256(magnitude));
+    sum_squares = add(sum_squares, multiply(uint256(magnitude), uint256(magnitude)));
+  }
+
+  const UInt256 absolute_sum = less_equal(positive_sum, negative_sum)
+                                   ? subtract(negative_sum, positive_sum)
+                                   : subtract(positive_sum, negative_sum);
+  const uint64_t n = static_cast<uint64_t>(valid.size());
+  const UInt256 denominator = multiply(uint256(n), uint256(n - 1));
+  const UInt256 numerator =
+      subtract(multiply(uint256(n), sum_squares), multiply(absolute_sum, absolute_sum));
+  const auto reaches_boundary = [&](uint64_t candidate) {
+    const UInt256 squared = multiply(uint256(candidate), uint256(candidate));
+    return less_equal(multiply(squared, denominator), numerator);
+  };
+  uint64_t low = 0, high = std::numeric_limits<uint64_t>::max();
+  while (low < high) {
+    const uint64_t mid = low + (high - low) / 2 + 1;
+    if (reaches_boundary(mid))
+      low = mid;
+    else
+      high = mid - 1;
+  }
+  if (low >= (uint64_t{1} << 63))
+    throw std::overflow_error("Temporal standard deviation exceeds the nanosecond range.");
+  return static_cast<int64_t>(low);
+}
+
 Value temporal_aggregate(const ColumnBlock &column, std::vector<size_t> &valid,
                          const std::string &aggregation) {
   const bool timestamp = column.type() == ColumnType::DateTime;
@@ -81,23 +178,7 @@ Value temporal_aggregate(const ColumnBlock &column, std::vector<size_t> &valid,
   if (aggregation == "std") {
     if (valid.size() < 2)
       return {};
-    // Center relative to an actual observation before converting to floating point.
-    const int64_t origin = column.int_at(valid.front());
-    long double mean = 0, m2 = 0;
-    size_t count = 0;
-    for (size_t row : valid) {
-      const int64_t ns = column.int_at(row);
-      const auto hi = static_cast<uint64_t>(std::max(ns, origin));
-      const auto lo = static_cast<uint64_t>(std::min(ns, origin));
-      const long double x = (ns < origin ? -1.0L : 1.0L) * static_cast<long double>(hi - lo);
-      const long double delta = x - mean;
-      mean += delta / ++count;
-      m2 += delta * (x - mean);
-    }
-    const long double ns = std::sqrt(m2 / (count - 1));
-    if (ns >= 0x1p63L)
-      throw std::overflow_error("Temporal standard deviation exceeds the nanosecond range.");
-    return Duration{static_cast<int64_t>(ns)};
+    return Duration{exact_temporal_std(column, valid)};
   }
   throw std::invalid_argument("Aggregation '" + aggregation + "' is not supported for " +
                               column_type_name(column.type()) + " columns.");

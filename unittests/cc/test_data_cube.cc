@@ -130,6 +130,22 @@ TEST(ColumnBlock, TemporalReductions) {
   EXPECT_THROW(aggregate(large, {0, 1}, "sum"), std::overflow_error);
 }
 
+TEST(ColumnBlock, TemporalStandardDeviationIsPermutationStable) {
+  const std::vector<std::vector<int64_t>> permutations = {
+      {0, 0, 2, 0}, {0, 2, 0, 0}, {2, 0, 0, 0}, {0, 0, 0, 2}};
+  constexpr int64_t base = 1'735'689'600'000'000'000;
+  for (const auto &values : permutations) {
+    EXPECT_EQ(Value(Duration{1}),
+              aggregate(ColumnBlock::from_durations(values), {0, 1, 2, 3}, "std"));
+    std::vector<int64_t> timestamps;
+    timestamps.reserve(values.size());
+    for (int64_t value : values)
+      timestamps.push_back(base + value);
+    EXPECT_EQ(Value(Duration{1}),
+              aggregate(ColumnBlock::from_timestamps(timestamps), {0, 1, 2, 3}, "std"));
+  }
+}
+
 TEST(ColumnBlock, DurationStorage) {
   auto column = ColumnBlock::from_durations({-5, 0, -5}, {1, 0, 1});
   Table table;

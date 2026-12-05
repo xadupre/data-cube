@@ -151,8 +151,11 @@ def column_to_numpy(column: ColumnBlock) -> np.ndarray:
         return column.to_float64()
     if t in (ColumnType.DateTime, ColumnType.Duration):
         dtype = "datetime64[ns]" if t == ColumnType.DateTime else "timedelta64[ns]"
-        arr = column.to_int64().view(dtype)
+        values = column.to_int64()
         valid = column.valid().astype(bool)
+        if t == ColumnType.Duration and np.any(valid & (values == np.iinfo(np.int64).min)):
+            raise ValueError("A valid duration cannot use NumPy's reserved NaT value.")
+        arr = values.view(dtype)
         if not valid.all():
             arr = arr.copy()
             arr[~valid] = np.array("NaT", dtype=dtype)

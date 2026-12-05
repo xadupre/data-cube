@@ -40,6 +40,14 @@ class TestColumnBlock(unittest.TestCase):
         with self.assertRaises(pandas.errors.OutOfBoundsTimedelta):
             to_column(np.array([10**12], "m8[s]"))
 
+    def test_duration_reserved_nat_value(self):
+        nat_value = np.iinfo(np.int64).min
+        valid = ColumnBlock.from_durations(np.array([nat_value]), np.array([1], dtype=np.uint8))
+        with self.assertRaisesRegex(ValueError, "reserved NaT value"):
+            column_to_numpy(valid)
+        missing = ColumnBlock.from_durations(np.array([nat_value]), np.array([0], dtype=np.uint8))
+        self.assertTrue(np.isnat(column_to_numpy(missing)[0]))
+
     def test_column_major_and_snapshots(self):
         block = ColumnBlock(ColumnType.Int64, 2, 2)
         block.set(0, 0, 1)
@@ -480,6 +488,22 @@ class TestDataCube(ExtTestCase):
         cube_time = cube.cube_time(threshold=1.1)
         v = cube_time.data["time_p"].tolist()
         self.assertEqual([0, -1], v)
+
+    def test_historical_cube_time_duration(self):
+        df = pandas.DataFrame(
+            {
+                "date": pandas.date_range("2025-01-01", periods=4),
+                "run": ["x"] * 4,
+                "elapsed": np.array([1, 1, 2, 2], dtype="timedelta64[ns]"),
+            }
+        )
+        cube = DataCube(df.iloc[:3], keys=["run"], values=["elapsed"], time="date").load()
+        self.assertEqual([1], cube.cube_time().data["elapsed"].tolist())
+
+        df["elapsed"] = np.array([1, np.iinfo(np.int64).min, 1, 2], dtype="timedelta64[ns]")
+        df.loc[1, "elapsed"] = pandas.NaT
+        cube = DataCube(df, keys=["run"], values=["elapsed"], time="date").load()
+        self.assertEqual([0], cube.cube_time().data["elapsed"].tolist())
 
     @hide_stdout()
     def test_historical_cube_time_mask(self):

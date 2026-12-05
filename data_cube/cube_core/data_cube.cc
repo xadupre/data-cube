@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
+#include <optional>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -883,12 +885,29 @@ DataCube DataCube::cube_time(bool fill_other_dates, double threshold) const {
   for (const auto &v : values_) {
     const ColumnBlock &c = data_.column(v);
     std::vector<int64_t> res(groups.size(), 0);
-    if (c.is_numeric()) {
+    if (c.is_numeric() || c.type() == ColumnType::Duration) {
       for (size_t g = 0; g < groups.size(); ++g) {
         std::vector<double> series;
         series.reserve(groups[g].size());
-        for (size_t r : groups[g])
-          series.push_back(c.as_double(r));
+        if (c.type() == ColumnType::Duration) {
+          std::optional<int64_t> origin;
+          for (size_t r : groups[g]) {
+            if (c.is_null(r)) {
+              series.push_back(std::numeric_limits<double>::quiet_NaN());
+              continue;
+            }
+            const int64_t ns = c.int_at(r);
+            if (!origin)
+              origin = ns;
+            const auto hi = static_cast<uint64_t>(std::max(ns, *origin));
+            const auto lo = static_cast<uint64_t>(std::min(ns, *origin));
+            const double delta = static_cast<double>(hi - lo);
+            series.push_back(ns < *origin ? -delta : delta);
+          }
+        } else {
+          for (size_t r : groups[g])
+            series.push_back(c.as_double(r));
+        }
         res[g] = static_cast<int64_t>(breaking_last_point(series, threshold).first);
       }
     }
