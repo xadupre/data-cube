@@ -8,10 +8,10 @@ Values
 
 .. doxygenfile:: value.h
 
-Column
-++++++
+ColumnBlock
++++++++++++
 
-.. doxygenclass:: data_cube::Column
+.. doxygenclass:: data_cube::ColumnBlock
     :members:
 
 Table

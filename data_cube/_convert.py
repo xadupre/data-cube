@@ -1,13 +1,13 @@
 """
 Conversions between pandas objects and the C++ structures
-(:class:`Column`, :class:`Table`, :class:`Frame`).
+(:class:`ColumnBlock`, :class:`Table`, :class:`Frame`).
 """
 
 import datetime
 from typing import Any, Dict, List, Sequence
 import numpy as np
 import pandas
-from .cube_py._cubepy import Column, ColumnType, Frame, Table, Timestamp
+from .cube_py._cubepy import ColumnBlock, ColumnType, Frame, Table, Timestamp
 
 
 def _is_missing(value: Any) -> bool:
@@ -45,41 +45,43 @@ def to_value(value: Any) -> Any:
     return str(value)
 
 
-def _object_to_column(arr: np.ndarray) -> Column:
+def _object_to_column(arr: np.ndarray) -> ColumnBlock:
     missing = np.asarray(pandas.isna(arr), dtype=bool)
     present = arr[~missing]
     if present.size == 0:
-        return Column.from_float64(np.full(arr.shape[0], np.nan, dtype=np.float64))
+        return ColumnBlock.from_float64(np.full(arr.shape[0], np.nan, dtype=np.float64))
     if all(isinstance(v, (bool, int, float, np.bool_, np.integer, np.floating)) for v in present):
         if all(isinstance(v, (bool, int, np.bool_, np.integer)) for v in present):
             values = np.zeros(arr.shape[0], dtype=np.int64)
             values[~missing] = [int(v) for v in present]
-            return Column.from_int64(values, (~missing).astype(np.uint8))
+            return ColumnBlock.from_int64(values, (~missing).astype(np.uint8))
         values = np.full(arr.shape[0], np.nan, dtype=np.float64)
         values[~missing] = [float(v) for v in present]
-        return Column.from_float64(values)
+        return ColumnBlock.from_float64(values)
     if all(
         isinstance(v, (pandas.Timestamp, datetime.datetime, datetime.date, np.datetime64))
         for v in present
     ):
         values = np.zeros(arr.shape[0], dtype=np.int64)
         values[~missing] = [to_value(v).ns for v in present]
-        return Column.from_timestamps(values, (~missing).astype(np.uint8))
-    return Column.from_strings(
+        return ColumnBlock.from_timestamps(values, (~missing).astype(np.uint8))
+    return ColumnBlock.from_strings(
         [None if m else (v if isinstance(v, str) else str(v)) for v, m in zip(arr, missing)]
     )
 
 
-def to_column(values: Any, size: int = -1) -> Column:
+def to_column(values: Any, size: int = -1) -> ColumnBlock:
     """
     Converts a sequence of values (pandas Series, numpy array, list, scalar)
-    into a :class:`Column`.
+    into a single-column :class:`ColumnBlock`.
 
     :param values: values
     :param size: expected size, a scalar is repeated *size* times
     :return: column
     """
-    if isinstance(values, Column):
+    if isinstance(values, ColumnBlock):
+        if values.num_columns != 1:
+            raise ValueError("to_column requires a single-column block.")
         return values
     if isinstance(values, pandas.Series):
         if isinstance(values.dtype, pandas.CategoricalDtype):
@@ -91,7 +93,7 @@ def to_column(values: Any, size: int = -1) -> Column:
         arr = values
     elif np.isscalar(values) or values is None or isinstance(values, Timestamp):
         assert size >= 0, f"Unable to convert a scalar {values!r} without a size."
-        return Column.full(size, to_value(values))
+        return ColumnBlock.full(size, to_value(values))
     else:
         arr = np.array(values, dtype=object)
         if arr.ndim != 1:
@@ -100,30 +102,32 @@ def to_column(values: Any, size: int = -1) -> Column:
     assert arr.ndim == 1, f"Only 1D arrays are supported, shape={arr.shape}"
     kind = arr.dtype.kind
     if kind == "b":
-        return Column.from_int64(np.ascontiguousarray(arr, dtype=np.int64))
+        return ColumnBlock.from_int64(np.ascontiguousarray(arr, dtype=np.int64))
     if kind in "iu":
-        return Column.from_int64(np.ascontiguousarray(arr, dtype=np.int64))
+        return ColumnBlock.from_int64(np.ascontiguousarray(arr, dtype=np.int64))
     if kind == "f":
-        return Column.from_float64(np.ascontiguousarray(arr, dtype=np.float64))
+        return ColumnBlock.from_float64(np.ascontiguousarray(arr, dtype=np.float64))
     if kind == "M":
         ns = arr.astype("datetime64[ns]")
         valid = (~np.isnat(ns)).astype(np.uint8)
-        return Column.from_timestamps(np.ascontiguousarray(ns.view(np.int64)), valid)
+        return ColumnBlock.from_timestamps(np.ascontiguousarray(ns.view(np.int64)), valid)
     if kind == "m":
         sec = arr.astype("timedelta64[ns]").astype(np.float64) / 1e9
         sec[np.isnat(arr)] = np.nan
-        return Column.from_float64(np.ascontiguousarray(sec))
+        return ColumnBlock.from_float64(np.ascontiguousarray(sec))
     if kind in "US":
-        return Column.from_strings([str(v) for v in arr])
+        return ColumnBlock.from_strings([str(v) for v in arr])
     return _object_to_column(np.asarray(arr, dtype=object))
 
 
-def column_to_numpy(column: Column) -> np.ndarray:
+def column_to_numpy(column: ColumnBlock) -> np.ndarray:
     """
-    Converts a :class:`Column` into a numpy array. Integer columns with missing
+    Converts a single-column :class:`ColumnBlock` into a numpy array. Integer columns with missing
     values become float arrays, string columns become object arrays where
     missing values are ``np.nan``.
     """
+    if column.num_columns != 1:
+        raise ValueError("column_to_numpy requires a single-column block.")
     t = column.type
     if t == ColumnType.Float64:
         return column.to_float64()
@@ -171,7 +175,7 @@ def table_to_dataframe(table: Table) -> pandas.DataFrame:
     return pandas.DataFrame(data)
 
 
-def _make_index(names: List[str], levels: List[Column]) -> pandas.Index:
+def _make_index(names: List[str], levels: List[ColumnBlock]) -> pandas.Index:
     arrays = [column_to_numpy(c) for c in levels]
     pnames = [n if n else None for n in names]
     if len(arrays) == 1:

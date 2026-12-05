@@ -72,7 +72,7 @@ void require(bool condition, const std::string &message) {
     throw std::invalid_argument(message);
 }
 
-size_t count_distinct_non_null(const Column &c) {
+size_t count_distinct_non_null(const ColumnBlock &c) {
   std::vector<int64_t> codes;
   size_t n = c.factorize(&codes);
   if (c.null_count() > 0)
@@ -80,12 +80,16 @@ size_t count_distinct_non_null(const Column &c) {
   return n;
 }
 
-Column to_datetime(const Column &c, const std::string &name) {
+ColumnBlock to_datetime(const ColumnBlock &c, const std::string &name) {
   switch (c.type()) {
   case ColumnType::DateTime:
     return c;
-  case ColumnType::Int64:
-    return Column::from_timestamps(c.ints(), c.valid());
+  case ColumnType::Int64: {
+    const auto values = c.ints();
+    const auto valid = c.valid();
+    return ColumnBlock::from_timestamps(std::vector<int64_t>(values.begin(), values.end()),
+                                        std::vector<uint8_t>(valid.begin(), valid.end()));
+  }
   case ColumnType::Float64: {
     std::vector<int64_t> ns(c.size(), 0);
     std::vector<uint8_t> valid(c.size(), 0);
@@ -101,7 +105,7 @@ Column to_datetime(const Column &c, const std::string &name) {
       ns[i] = static_cast<int64_t>(v);
       valid[i] = 1;
     }
-    return Column::from_timestamps(std::move(ns), std::move(valid));
+    return ColumnBlock::from_timestamps(std::move(ns), std::move(valid));
   }
   case ColumnType::String: {
     std::vector<int64_t> ns(c.size(), 0);
@@ -114,7 +118,7 @@ Column to_datetime(const Column &c, const std::string &name) {
                                     name + "' into a date.");
       valid[i] = 1;
     }
-    return Column::from_timestamps(std::move(ns), std::move(valid));
+    return ColumnBlock::from_timestamps(std::move(ns), std::move(valid));
   }
   }
   return c;
@@ -226,7 +230,7 @@ DataCube &DataCube::load(int verbose, const Logger &log) {
     Table piece = t;
     for (const auto &[k, v] : fill_missing_) {
       if (!piece.has_column(k))
-        piece.add_column(k, Column::full(piece.num_rows(), v));
+        piece.add_column(k, ColumnBlock::full(piece.num_rows(), v));
     }
     pieces.push_back(std::move(piece));
   }
@@ -282,7 +286,7 @@ DataCube &DataCube::load(int verbose, const Logger &log) {
     }
     if (verbose)
       log("[DataCube.load] apply formula '" + name + "'");
-    Column col = formula(data_);
+    ColumnBlock col = formula(data_);
     require(col.size() == data_.num_rows(),
             "Formula '" + name + "' returns " + std::to_string(col.size()) +
                 " values but the data has " + std::to_string(data_.num_rows()) + " rows.");
@@ -293,7 +297,7 @@ DataCube &DataCube::load(int verbose, const Logger &log) {
   n_unique_.clear();
   keys_with_nans_.clear();
   for (const auto &k : keys_time_) {
-    const Column &c = data_.column(k);
+    const ColumnBlock &c = data_.column(k);
     std::vector<int64_t> codes;
     size_t n = c.factorize(&codes);
     if (k == time_ && c.null_count() > 0)
@@ -306,7 +310,7 @@ DataCube &DataCube::load(int verbose, const Logger &log) {
     log("[DataCube.load] keys_with_nans=" + join(keys_with_nans_));
 
   if (keep_last_date_) {
-    Column &t = data_.column(time_);
+    const ColumnBlock &t = data_.column(time_);
     bool first = true;
     int64_t mi = 0, mx = 0;
     for (size_t i = 0; i < t.size(); ++i) {
@@ -319,10 +323,12 @@ DataCube &DataCube::load(int verbose, const Logger &log) {
     if (!first && mi != mx) {
       if (verbose)
         log("[DataCube.load] setting all dates in column " + time_ + " to " + format_timestamp(mx));
-      for (size_t i = 0; i < t.size(); ++i)
-        if (!t.is_null(i))
-          t.set(i, Timestamp{mx});
+      ColumnBlock updated = t;
+      for (size_t i = 0; i < updated.size(); ++i)
+        if (!updated.is_null(i))
+          updated.set(i, Timestamp{mx});
       n_unique_[time_] = 1 + (t.null_count() > 0 ? 1 : 0);
+      data_.add_column(time_, std::move(updated));
     }
   }
   loaded_ = true;
@@ -336,7 +342,7 @@ void DataCube::preprocess() {
   if (recent_) {
     std::vector<size_t> codes;
     const auto firsts = data_.group_by(keys_no_time_, &codes);
-    const Column &t = data_.column(time_);
+    const ColumnBlock &t = data_.column(time_);
     std::vector<size_t> best(firsts.size());
     for (size_t g = 0; g < firsts.size(); ++g)
       best[g] = firsts[g];
@@ -355,7 +361,7 @@ void DataCube::preprocess() {
   std::vector<size_t> codes;
   const auto firsts = data_.group_by(keys_time_, &codes);
   std::vector<size_t> counts(firsts.size(), 0);
-  const Column &v = data_.column(last);
+  const ColumnBlock &v = data_.column(last);
   for (size_t r = 0; r < data_.num_rows(); ++r)
     if (!v.is_null(r))
       ++counts[codes[r]];
@@ -397,7 +403,7 @@ Table DataCube::fix_aggregation_change(const Table &data,
 
 Table DataCube::fix_one_column(const Table &data, const std::string &column) const {
   const auto keys = minus(keys_time_, {column});
-  const Column &col = data.column(column);
+  const ColumnBlock &col = data.column(column);
   {
     // Every (time, other keys) must have at most one value.
     std::vector<size_t> codes;
@@ -449,7 +455,7 @@ Table DataCube::fix_one_column(const Table &data, const std::string &column) con
     fixed[r] = (has_null_in(data, keys2, r) || v.empty()) ? fill : v;
   }
   Table res = data;
-  res.add_column(column, Column::from_strings(std::move(fixed)));
+  res.add_column(column, ColumnBlock::from_strings(std::move(fixed)));
   return res;
 }
 
@@ -485,7 +491,7 @@ DropNaResult drop_na(const Table &data, const std::vector<std::string> &key_inde
   auto keep = [&](const std::string &c) {
     if (contains(keep_columns_in_index, c))
       return true;
-    const Column &col = res.data.column(c);
+    const ColumnBlock &col = res.data.column(c);
     const size_t n = count_distinct_non_null(col);
     return n > 1 || (col.null_count() > 0 && n > 0);
   };
@@ -496,7 +502,7 @@ DropNaResult drop_na(const Table &data, const std::vector<std::string> &key_inde
     if (keep(c))
       res.key_columns.push_back(c);
   for (const auto &c : concat(key_index, key_columns)) {
-    Column col = res.data.column(c);
+    ColumnBlock col = res.data.column(c);
     if (col.null_count() == 0)
       continue;
     if (col.is_numeric()) {
@@ -526,7 +532,7 @@ Frame pivot(const Table &data, const std::vector<std::string> &index,
   if (index.empty()) {
     piv.index_names = {"ALL"};
     row_codes.assign(n, 0);
-    piv.index.push_back(Column::full(n > 0 ? 1 : 0, std::string("ALL")));
+    piv.index.push_back(ColumnBlock::full(n > 0 ? 1 : 0, std::string("ALL")));
   } else {
     const auto firsts = data.group_by(index, &row_codes);
     piv.index_names = index;
@@ -544,9 +550,9 @@ Frame pivot(const Table &data, const std::vector<std::string> &index,
   }
   const size_t ng = col_firsts.size();
   piv.column_names = concat({"METRICS"}, columns);
-  piv.columns.assign(piv.column_names.size(), Column(ColumnType::String, 0));
+  piv.columns.assign(piv.column_names.size(), ColumnBlock(ColumnType::String, 0));
   for (size_t l = 0; l < columns.size(); ++l)
-    piv.columns[l + 1] = Column(data.column(columns[l]).type(), 0);
+    piv.columns[l + 1] = ColumnBlock(data.column(columns[l]).type(), 0);
   for (const auto &v : values) {
     for (size_t g = 0; g < ng; ++g) {
       piv.columns[0].push_back(v);
@@ -555,8 +561,8 @@ Frame pivot(const Table &data, const std::vector<std::string> &index,
     }
   }
   for (const auto &v : values) {
-    const Column &src = data.column(v);
-    std::vector<Column> targets(ng, Column(src.type(), nr));
+    const ColumnBlock &src = data.column(v);
+    std::vector<ColumnBlock> targets(ng, ColumnBlock(src.type(), nr));
     for (size_t r = 0; r < n; ++r) {
       if (!src.is_null(r))
         targets[col_codes[r]].set(row_codes[r], src.get(r));
@@ -604,10 +610,10 @@ Frame DataCube::view(const ViewDef &view_def, int verbose, const Logger &log) co
       require(is_supported_aggregation(agg), vname + "unsupported aggregation '" + agg + "'");
       std::vector<Value> agg_values;
       agg_values.reserve(groups.size());
-      const Column &src = data_to_process.column(v);
+      const ColumnBlock &src = data_to_process.column(v);
       for (const auto &g : groups)
         agg_values.push_back(aggregate(src, g, agg));
-      data.add_column(v, Column::from_values(agg_values));
+      data.add_column(v, ColumnBlock::from_values(agg_values));
     }
     if (!view_def.agg_multi.empty()) {
       const Table only_values = data_to_process.select(values);
@@ -616,7 +622,7 @@ Frame DataCube::view(const ViewDef &view_def, int verbose, const Logger &log) co
         res.reserve(groups.size());
         for (const auto &g : groups)
           res.push_back(f(only_values.take(g)));
-        data.add_column(name, Column::from_doubles(std::move(res)));
+        data.add_column(name, ColumnBlock::from_doubles(std::move(res)));
         values.push_back(name);
       }
     }
@@ -783,7 +789,7 @@ Frame DataCube::describe() const {
   std::vector<std::vector<Value>> cells(stats.size(), std::vector<Value>(n, std::monostate{}));
   for (size_t i = 0; i < n; ++i) {
     const std::string &name = data_.names()[i];
-    const Column &c = data_.column(i);
+    const ColumnBlock &c = data_.column(i);
     const size_t missing = c.null_count();
     std::string kind = name == time_                   ? "time"
                        : contains(keys_no_time_, name) ? "keys"
@@ -830,9 +836,9 @@ Frame DataCube::describe() const {
   }
   Frame res;
   res.index_names = {"name"};
-  res.index.push_back(Column::from_strings(data_.names()));
+  res.index.push_back(ColumnBlock::from_strings(data_.names()));
   res.column_names = {""};
-  res.columns.push_back(Column(ColumnType::String, 0));
+  res.columns.push_back(ColumnBlock(ColumnType::String, 0));
   for (size_t s = 0; s < stats.size(); ++s) {
     bool any = false;
     for (const auto &v : cells[s])
@@ -840,7 +846,7 @@ Frame DataCube::describe() const {
     if (!any)
       continue;
     res.columns[0].push_back(stats[s]);
-    res.data.push_back(Column::from_values(cells[s]));
+    res.data.push_back(ColumnBlock::from_values(cells[s]));
   }
   return res;
 }
@@ -856,7 +862,7 @@ DataCube DataCube::clone(std::optional<Table> data,
 
 DataCube DataCube::cube_time(bool fill_other_dates, double threshold) const {
   require(loaded_, "Method load was not called");
-  const Column &t = data_.column(time_);
+  const ColumnBlock &t = data_.column(time_);
   std::vector<int64_t> unique_time;
   {
     std::unordered_set<int64_t> seen;
@@ -875,7 +881,7 @@ DataCube DataCube::cube_time(bool fill_other_dates, double threshold) const {
   for (const auto &k : keys_no_time_)
     dgr.add_column(k, data_.column(k).take(firsts));
   for (const auto &v : values_) {
-    const Column &c = data_.column(v);
+    const ColumnBlock &c = data_.column(v);
     std::vector<int64_t> res(groups.size(), 0);
     if (c.is_numeric()) {
       for (size_t g = 0; g < groups.size(); ++g) {
@@ -886,9 +892,9 @@ DataCube DataCube::cube_time(bool fill_other_dates, double threshold) const {
         res[g] = static_cast<int64_t>(breaking_last_point(series, threshold).first);
       }
     }
-    dgr.add_column(v, Column::from_int64(std::move(res)));
+    dgr.add_column(v, ColumnBlock::from_int64(std::move(res)));
   }
-  dgr.add_column(time_, Column::full(groups.size(), Timestamp{tm}));
+  dgr.add_column(time_, ColumnBlock::full(groups.size(), Timestamp{tm}));
   if (fill_other_dates) {
     std::vector<Table> all = {dgr};
     for (int64_t other : unique_time) {
@@ -896,8 +902,8 @@ DataCube DataCube::cube_time(bool fill_other_dates, double threshold) const {
         continue;
       Table df = dgr;
       for (const auto &v : values_)
-        df.add_column(v, Column::from_int64(std::vector<int64_t>(groups.size(), 0)));
-      df.add_column(time_, Column::full(groups.size(), Timestamp{other}));
+        df.add_column(v, ColumnBlock::from_int64(std::vector<int64_t>(groups.size(), 0)));
+      df.add_column(time_, ColumnBlock::full(groups.size(), Timestamp{other}));
       all.push_back(std::move(df));
     }
     dgr = Table::concat(all);
@@ -943,7 +949,7 @@ SideBySide DataCube::sbs(
     require(!data_.has_column(column_name),
             "column_name='" + column_name + "' is already in the data");
     Table piece = data_.take(rows);
-    piece.add_column(column_name, Column::full(rows.size(), name_conf));
+    piece.add_column(column_name, ColumnBlock::full(rows.size(), name_conf));
     pieces.push_back(std::move(piece));
   }
   const DataCube cube = clone(Table::concat(pieces), concat(keys_no_time_, {column_name}));
@@ -980,7 +986,7 @@ SideBySide DataCube::sbs(
   added.column_names = view_res.column_names;
   for (size_t l = 0; l < n_levels; ++l)
     added.columns.emplace_back(view_res.columns[l].type(), 0);
-  auto add_column = [&](const std::string &metric, const std::string &label, Column values) {
+  auto add_column = [&](const std::string &metric, const std::string &label, ColumnBlock values) {
     for (size_t l = 0; l < n_levels; ++l) {
       if (static_cast<int>(l) == index_conf)
         added.columns[l].push_back(label);
@@ -1015,8 +1021,8 @@ SideBySide DataCube::sbs(
                                         configs[i].first + "' and '" + configs[j].first + "'");
         if (ci < 0 || cj < 0)
           continue;
-        const Column &si = view_res.data[static_cast<size_t>(ci)];
-        const Column &sj = view_res.data[static_cast<size_t>(cj)];
+        const ColumnBlock &si = view_res.data[static_cast<size_t>(ci)];
+        const ColumnBlock &sj = view_res.data[static_cast<size_t>(cj)];
         const std::string &n1 = configs[i].first;
         const std::string &n2 = configs[j].first;
         std::vector<int64_t> nn(nr), nv(nr), vn(nr), vv(nr), lt(nr), eq(nr), gt(nr);
@@ -1037,15 +1043,15 @@ SideBySide DataCube::sbs(
         }
         const std::string e = "\xe2\x88\x85"; // empty set
         const std::string w = "\xe2\x88\xa7"; // logical and
-        add_column(m, e + n1 + w + e + n2, Column::from_int64(nn));
-        add_column(m, e + n1 + w + n2, Column::from_int64(nv));
-        add_column(m, n1 + w + e + n2, Column::from_int64(vn));
-        add_column(m, n1 + w + n2, Column::from_int64(vv));
-        add_column(m, n1 + "<" + n2, Column::from_int64(lt));
-        add_column(m, n1 + "==" + n2, Column::from_int64(eq));
-        add_column(m, n1 + ">" + n2, Column::from_int64(gt));
-        add_column(m, n1 + "*(" + n1 + w + n2 + ")", Column::from_doubles(pi));
-        add_column(m, n2 + "*(" + n1 + w + n2 + ")", Column::from_doubles(pj));
+        add_column(m, e + n1 + w + e + n2, ColumnBlock::from_int64(nn));
+        add_column(m, e + n1 + w + n2, ColumnBlock::from_int64(nv));
+        add_column(m, n1 + w + e + n2, ColumnBlock::from_int64(vn));
+        add_column(m, n1 + w + n2, ColumnBlock::from_int64(vv));
+        add_column(m, n1 + "<" + n2, ColumnBlock::from_int64(lt));
+        add_column(m, n1 + "==" + n2, ColumnBlock::from_int64(eq));
+        add_column(m, n1 + ">" + n2, ColumnBlock::from_int64(gt));
+        add_column(m, n1 + "*(" + n1 + w + n2 + ")", ColumnBlock::from_doubles(pi));
+        add_column(m, n2 + "*(" + n1 + w + n2 + ")", ColumnBlock::from_doubles(pj));
       }
     }
   }

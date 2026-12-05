@@ -8,6 +8,51 @@ import pandas
 from data_cube.ext_test_case import ExtTestCase, hide_stdout, skipif_ci_windows
 from data_cube._log_helper import enumerate_csv_files, open_dataframe, filter_data
 from data_cube import DataCube, CubePlot, CubeViewDef, breaking_last_point, mann_kendall
+from data_cube import ColumnBlock, ColumnType, Table, column_to_numpy, to_column
+
+
+class TestColumnBlock(unittest.TestCase):
+    def test_column_major_and_snapshots(self):
+        block = ColumnBlock(ColumnType.Int64, 2, 2)
+        block.set(0, 0, 1)
+        block.set(1, 0, 2)
+        block.set(0, 1, 3)
+        self.assertEqual((2, 2), (block.num_rows, block.num_columns))
+        self.assertEqual([1, 2, 3, 0], block.to_int64().tolist())
+        self.assertEqual([1, 1, 1, 0], block.valid().tolist())
+        self.assertEqual([1, 2, 3, None], block.to_list())
+        self.assertIsNone(block.get(1, 1))
+
+        table = Table()
+        table.add_column("a", block.column(0))
+        table.add_column("s", ColumnBlock.from_strings(["x", None]))
+        table.add_column("b", block.column(1))
+        self.assertEqual(["a", "s", "b"], table.names)
+        self.assertEqual(2, len(table.blocks(ColumnType.Int64)))
+        table.consolidate(ColumnType.Int64)
+        physical = table.blocks(ColumnType.Int64)[0]
+        self.assertEqual([1, 2, 3, 0], physical.to_int64().tolist())
+        physical.set(0, 0, 99)
+        snapshot = table.column("b")
+        snapshot.set(0, 9)
+        self.assertEqual(1, table.column("a")[0])
+        self.assertEqual(3, table.column("b")[0])
+        table.drop_column("b")
+        self.assertEqual(9, snapshot[0])
+        with self.assertRaises(ValueError):
+            table.add_column("invalid", block)
+        with self.assertRaises(ValueError):
+            to_column(block)
+        with self.assertRaises(ValueError):
+            column_to_numpy(block)
+        with self.assertRaises(ValueError):
+            table.add_block(["x", "x"], block)
+
+        multi = Table()
+        multi.add_block(["a", "b"], block)
+        self.assertEqual(2, multi.blocks(ColumnType.Int64)[0].num_columns)
+        block.set(0, 0, 8)
+        self.assertEqual(1, multi.column("a")[0])
 
 
 class TestDataCube(ExtTestCase):

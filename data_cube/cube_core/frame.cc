@@ -27,7 +27,7 @@ struct TupleLess {
   }
 };
 
-int compare_levels(const std::vector<Column> &levels, size_t i, size_t j) {
+int compare_levels(const std::vector<ColumnBlock> &levels, size_t i, size_t j) {
   for (const auto &level : levels) {
     const int c = level.compare(i, j);
     if (c != 0)
@@ -36,7 +36,7 @@ int compare_levels(const std::vector<Column> &levels, size_t i, size_t j) {
   return 0;
 }
 
-std::vector<size_t> sorted_permutation(const std::vector<Column> &levels, size_t n) {
+std::vector<size_t> sorted_permutation(const std::vector<ColumnBlock> &levels, size_t n) {
   std::vector<size_t> perm(n);
   std::iota(perm.begin(), perm.end(), 0);
   std::stable_sort(perm.begin(), perm.end(),
@@ -44,13 +44,13 @@ std::vector<size_t> sorted_permutation(const std::vector<Column> &levels, size_t
   return perm;
 }
 
-ColumnType merged_type(const std::vector<const Column *> &columns) {
+ColumnType merged_type(const std::vector<const ColumnBlock *> &columns) {
   bool first = true;
   ColumnType type = ColumnType::Float64;
-  for (const Column *c : columns) {
+  for (const ColumnBlock *c : columns) {
     if (c->size() > 0 && c->null_count() == c->size())
       continue;
-    type = first ? c->type() : Column::common_type(type, c->type());
+    type = first ? c->type() : ColumnBlock::common_type(type, c->type());
     first = false;
   }
   return type;
@@ -131,15 +131,15 @@ void Frame::check() const {
     throw std::runtime_error("Frame: columns and column_names mismatch.");
   const size_t nr = num_rows(), nc = num_columns();
   for (const auto &l : index)
-    if (l.size() != nr)
+    if (l.num_columns() != 1 || l.size() != nr)
       throw std::runtime_error("Frame: inconsistent index level size.");
   for (const auto &l : columns)
-    if (l.size() != nc)
+    if (l.num_columns() != 1 || l.size() != nc)
       throw std::runtime_error("Frame: inconsistent column level size.");
   if (data.size() != nc)
     throw std::runtime_error("Frame: inconsistent number of data columns.");
   for (const auto &d : data)
-    if (d.size() != nr)
+    if (d.num_columns() != 1 || d.size() != nr)
       throw std::runtime_error("Frame: inconsistent data column size.");
 }
 
@@ -155,7 +155,7 @@ void Frame::sort_columns() {
   const auto perm = sorted_permutation(columns, num_columns());
   for (auto &l : columns)
     l = l.take(perm);
-  std::vector<Column> new_data;
+  std::vector<ColumnBlock> new_data;
   new_data.reserve(data.size());
   for (size_t p : perm)
     new_data.push_back(std::move(data[p]));
@@ -164,7 +164,7 @@ void Frame::sort_columns() {
 
 void Frame::reorder_column_levels(const std::vector<std::string> &names) {
   const auto perm = permute_inverse(column_names, names);
-  std::vector<Column> levels;
+  std::vector<ColumnBlock> levels;
   for (size_t p : perm)
     levels.push_back(std::move(columns[p]));
   columns = std::move(levels);
@@ -173,7 +173,7 @@ void Frame::reorder_column_levels(const std::vector<std::string> &names) {
 
 void Frame::reorder_index_levels(const std::vector<std::string> &names) {
   const auto perm = permute_inverse(index_names, names);
-  std::vector<Column> levels;
+  std::vector<ColumnBlock> levels;
   for (size_t p : perm)
     levels.push_back(std::move(index[p]));
   index = std::move(levels);
@@ -187,12 +187,12 @@ Frame Frame::transpose() const {
   res.column_names = index_names;
   res.columns = index;
   const size_t nr = num_rows(), nc = num_columns();
-  std::vector<const Column *> all;
+  std::vector<const ColumnBlock *> all;
   for (const auto &d : data)
     all.push_back(&d);
   const ColumnType type = merged_type(all);
   for (size_t r = 0; r < nr; ++r) {
-    Column c(type, 0);
+    ColumnBlock c(type, 0);
     for (size_t j = 0; j < nc; ++j)
       c.push_back(data[j].get(r));
     res.data.push_back(std::move(c));
@@ -234,7 +234,7 @@ Frame Frame::stack(const std::string &level) const {
       rows.push_back(r);
   for (const auto &l : index)
     res.index.push_back(l.take(rows));
-  Column new_level(columns[static_cast<size_t>(pos)].type(), 0);
+  ColumnBlock new_level(columns[static_cast<size_t>(pos)].type(), 0);
   for (size_t r = 0; r < nr; ++r)
     for (size_t k = 0; k < nl; ++k)
       new_level.push_back(level_values[k]);
@@ -242,13 +242,13 @@ Frame Frame::stack(const std::string &level) const {
 
   if (columns.size() == 1) {
     res.column_names = {""};
-    res.columns.push_back(Column::from_strings({"VALUE"}));
+    res.columns.push_back(ColumnBlock::from_strings({"VALUE"}));
   } else {
     for (size_t l = 0; l < columns.size(); ++l) {
       if (static_cast<int>(l) == pos)
         continue;
       res.column_names.push_back(column_names[l]);
-      Column lc(columns[l].type(), 0);
+      ColumnBlock lc(columns[l].type(), 0);
       const size_t shift = static_cast<int>(l) > pos ? l - 1 : l;
       for (const auto &key : rest_keys)
         lc.push_back(key[shift]);
@@ -256,13 +256,13 @@ Frame Frame::stack(const std::string &level) const {
     }
   }
   const size_t n_rest = rest_keys.size();
-  std::vector<std::vector<const Column *>> sources(n_rest);
+  std::vector<std::vector<const ColumnBlock *>> sources(n_rest);
   for (size_t c = 0; c < nc; ++c)
     sources[col_rest[c]].push_back(&data[c]);
   for (size_t j = 0; j < n_rest; ++j)
     res.data.emplace_back(merged_type(sources[j]), nr * nl);
   for (size_t c = 0; c < nc; ++c) {
-    Column &target = res.data[col_rest[c]];
+    ColumnBlock &target = res.data[col_rest[c]];
     for (size_t r = 0; r < nr; ++r) {
       Value v = data[c].get(r);
       if (!is_null(v))
@@ -279,7 +279,7 @@ Frame Frame::reset_index() const {
   const size_t n_levels = std::max<size_t>(columns.size(), 1);
   if (columns.empty())
     res.column_names = {""};
-  res.columns.assign(n_levels, Column(ColumnType::String, 0));
+  res.columns.assign(n_levels, ColumnBlock(ColumnType::String, 0));
   for (size_t l = 0; l < index.size(); ++l) {
     for (size_t k = 0; k < n_levels; ++k)
       res.columns[k].push_back(k == 0 ? Value(index_names[l]) : Value(std::string()));
@@ -292,7 +292,7 @@ Frame Frame::reset_index() const {
   std::vector<int64_t> range(nr);
   std::iota(range.begin(), range.end(), 0);
   res.index_names = {""};
-  res.index.push_back(Column::from_int64(std::move(range)));
+  res.index.push_back(ColumnBlock::from_int64(std::move(range)));
   return res;
 }
 
@@ -326,7 +326,7 @@ Frame Frame::group_by_index_level(const std::string &level,
     throw std::invalid_argument("Unable to find index level '" + level + "'.");
   if (aggregations.size() != num_columns())
     throw std::invalid_argument("group_by_index_level expects one aggregation per column.");
-  const Column &key = index[static_cast<size_t>(pos)];
+  const ColumnBlock &key = index[static_cast<size_t>(pos)];
   std::vector<size_t> perm(key.size());
   std::iota(perm.begin(), perm.end(), 0);
   std::stable_sort(perm.begin(), perm.end(),
@@ -349,7 +349,7 @@ Frame Frame::group_by_index_level(const std::string &level,
     std::vector<Value> values;
     for (const auto &g : groups)
       values.push_back(aggregate(data[c], g, aggregations[c]));
-    res.data.push_back(Column::from_values(values));
+    res.data.push_back(ColumnBlock::from_values(values));
   }
   return res;
 }
@@ -406,7 +406,7 @@ bool is_supported_aggregation(const std::string &aggregation) {
   return names.count(aggregation) > 0;
 }
 
-Value aggregate(const Column &column, const std::vector<size_t> &rows,
+Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
                 const std::string &aggregation) {
   if (aggregation == "size")
     return static_cast<int64_t>(rows.size());
@@ -423,7 +423,7 @@ Value aggregate(const Column &column, const std::vector<size_t> &rows,
     return valid.empty() ? Value() : column.get(valid.back());
   if (aggregation == "nunique") {
     std::vector<int64_t> codes;
-    Column sub = column.take(valid);
+    ColumnBlock sub = column.take(valid);
     return static_cast<int64_t>(sub.factorize(&codes));
   }
   if (aggregation == "min" || aggregation == "max") {

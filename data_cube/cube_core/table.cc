@@ -7,11 +7,29 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 namespace data_cube {
+
+namespace {
+
+template <typename T> void reserve_extra(std::vector<T> &values, size_t extra) {
+  const size_t max = values.max_size();
+  if (extra > max - values.size())
+    throw std::length_error("Table has too many columns or blocks.");
+  const size_t needed = values.size() + extra;
+  if (needed <= values.capacity())
+    return;
+  const size_t capacity = values.capacity();
+  const size_t grown = capacity > max - capacity ? max : capacity * 2;
+  values.reserve(std::max(needed, grown));
+}
+
+} // namespace
 
 bool Table::has_column(const std::string &name) const { return positions_.count(name) > 0; }
 
@@ -22,34 +40,150 @@ size_t Table::index_of(const std::string &name) const {
   return it->second;
 }
 
-const Column &Table::column(const std::string &name) const { return columns_[index_of(name)]; }
+ColumnBlock Table::column(const std::string &name) const { return column(index_of(name)); }
 
-Column &Table::column(const std::string &name) { return columns_[index_of(name)]; }
+void Table::add_column(const std::string &name, ColumnBlock column) {
+  if (column.num_columns() != 1)
+    throw std::invalid_argument("Table::add_column requires a single-column block.");
+  add_block({name}, std::move(column));
+}
 
-void Table::add_column(const std::string &name, Column column) {
-  if (columns_.empty()) {
-    num_rows_ = column.size();
-  } else if (column.size() != num_rows_) {
-    throw std::invalid_argument("Column '" + name + "' has " + std::to_string(column.size()) +
+void Table::add_block(const std::vector<std::string> &names, ColumnBlock block) {
+  if (names.empty() || names.size() != block.num_columns())
+    throw std::invalid_argument("Block names must match a non-empty set of columns.");
+  if (!names_.empty() && block.num_rows() != num_rows_)
+    throw std::invalid_argument("Block has " + std::to_string(block.num_rows()) +
                                 " rows but the table has " + std::to_string(num_rows_) + ".");
+  bool replaces = false;
+  if (names.size() == 1) {
+    replaces = has_column(names[0]);
+  } else {
+    std::unordered_set<std::string> unique;
+    for (const auto &name : names) {
+      if (!unique.insert(name).second)
+        throw std::invalid_argument("Duplicate column name '" + name + "' in block.");
+      replaces = replaces || has_column(name);
+    }
   }
-  auto it = positions_.find(name);
-  if (it != positions_.end()) {
-    columns_[it->second] = std::move(column);
+  if (replaces) {
+    Table updated = *this;
+    updated.replace_with_block(names, std::move(block));
+    *this = std::move(updated);
     return;
   }
-  positions_[name] = names_.size();
-  names_.push_back(name);
-  columns_.push_back(std::move(column));
+
+  const ColumnType type = block.type();
+  const size_t rows = block.num_rows();
+  std::vector<std::string> new_names = names;
+  reserve_extra(names_, new_names.size());
+  reserve_extra(column_order_, new_names.size());
+  auto &group = blocks_by_type_.at(static_cast<size_t>(type));
+  reserve_extra(group, 1);
+  size_t inserted = 0;
+  try {
+    for (const auto &name : new_names) {
+      if (!positions_.emplace(name, names_.size() + inserted).second)
+        throw std::logic_error("Table column index is inconsistent.");
+      ++inserted;
+    }
+  } catch (...) {
+    for (size_t i = 0; i < inserted; ++i)
+      positions_.erase(new_names[i]);
+    throw;
+  }
+  const size_t block_index = group.size();
+  group.push_back(std::move(block));
+  for (size_t i = 0; i < new_names.size(); ++i) {
+    names_.push_back(std::move(new_names[i]));
+    column_order_.push_back({type, block_index, i});
+  }
+  num_rows_ = rows;
+}
+
+void Table::replace_with_block(const std::vector<std::string> &names, ColumnBlock block) {
+  const ColumnType type = block.type();
+  const size_t rows = block.num_rows();
+  const size_t invalid = std::numeric_limits<size_t>::max();
+  std::vector<size_t> logical_positions;
+  logical_positions.reserve(names.size());
+  for (const auto &name : names) {
+    auto it = positions_.find(name);
+    if (it != positions_.end()) {
+      const size_t position = it->second;
+      const ColumnLocation old = column_order_[position];
+      column_order_[position].block = invalid;
+      erase_column(old);
+      logical_positions.push_back(position);
+    } else {
+      const size_t position = names_.size();
+      positions_.emplace(name, position);
+      names_.push_back(name);
+      column_order_.push_back({type, invalid, 0});
+      logical_positions.push_back(position);
+    }
+  }
+  auto &group = blocks_by_type_[static_cast<size_t>(type)];
+  const size_t block_index = group.size();
+  group.push_back(std::move(block));
+  for (size_t i = 0; i < logical_positions.size(); ++i)
+    column_order_[logical_positions[i]] = {type, block_index, i};
+  num_rows_ = rows;
+}
+
+void Table::erase_column(ColumnLocation location) {
+  auto &group = blocks_by_type_[static_cast<size_t>(location.type)];
+  auto &block = group[location.block];
+  if (block.num_columns() == 1) {
+    const size_t last = group.size() - 1;
+    if (location.block != last) {
+      group[location.block] = std::move(group.back());
+      for (auto &other : column_order_)
+        if (other.type == location.type && other.block == last)
+          other.block = location.block;
+    }
+    group.pop_back();
+  } else {
+    const size_t last = block.num_columns() - 1;
+    block.drop_column(location.index);
+    for (auto &other : column_order_) {
+      if (other.type == location.type && other.block == location.block && other.index == last &&
+          location.index != last)
+        other.index = location.index;
+    }
+  }
 }
 
 void Table::drop_column(const std::string &name) {
   const size_t pos = index_of(name);
+  erase_column(column_order_[pos]);
+  positions_.erase(name);
   names_.erase(names_.begin() + static_cast<std::ptrdiff_t>(pos));
-  columns_.erase(columns_.begin() + static_cast<std::ptrdiff_t>(pos));
-  positions_.clear();
-  for (size_t i = 0; i < names_.size(); ++i)
-    positions_[names_[i]] = i;
+  column_order_.erase(column_order_.begin() + static_cast<std::ptrdiff_t>(pos));
+  for (size_t i = pos; i < names_.size(); ++i)
+    positions_.at(names_[i]) = i;
+}
+
+void Table::consolidate() {
+  for (size_t type = 0; type < blocks_by_type_.size(); ++type)
+    consolidate(static_cast<ColumnType>(type));
+}
+
+void Table::consolidate(ColumnType type) {
+  auto &group = blocks_by_type_.at(static_cast<size_t>(type));
+  if (group.size() <= 1)
+    return;
+  std::vector<size_t> offsets(group.size());
+  for (size_t i = 1; i < group.size(); ++i)
+    offsets[i] = offsets[i - 1] + group[i - 1].num_columns();
+  ColumnBlock merged = ColumnBlock::merge(group);
+  for (auto &location : column_order_) {
+    if (location.type == type) {
+      location.index += offsets[location.block];
+      location.block = 0;
+    }
+  }
+  group[0] = std::move(merged);
+  group.resize(1);
 }
 
 Table Table::select(const std::vector<std::string> &names) const {
@@ -64,7 +198,7 @@ Table Table::select(const std::vector<std::string> &names) const {
 Table Table::take(const std::vector<size_t> &rows) const {
   Table t;
   for (size_t i = 0; i < names_.size(); ++i)
-    t.add_column(names_[i], columns_[i].take(rows));
+    t.add_column(names_[i], column(i).take(rows));
   if (names_.empty())
     t.num_rows_ = rows.size();
   return t;
@@ -85,12 +219,12 @@ Table Table::concat(const std::vector<Table> &tables) {
   }
   Table res;
   for (const auto &n : names) {
-    Column c(types[n], 0);
+    ColumnBlock c(types[n], 0);
     for (const auto &t : tables) {
       if (t.has_column(n))
         c.append(t.column(n));
       else
-        c.append(Column(c.type(), t.num_rows()));
+        c.append(ColumnBlock(c.type(), t.num_rows()));
     }
     res.add_column(n, std::move(c));
   }
@@ -118,7 +252,7 @@ Table Table::from_records(const std::vector<std::vector<std::pair<std::string, V
   }
   Table t;
   for (size_t i = 0; i < names.size(); ++i)
-    t.add_column(names[i], Column::from_values(values[i]));
+    t.add_column(names[i], ColumnBlock::from_values(values[i]));
   t.num_rows_ = rows.size();
   return t;
 }
@@ -133,8 +267,9 @@ std::string Table::to_string(size_t max_rows) const {
   }
   for (size_t c = 0; c < names_.size(); ++c) {
     widths[c + 1] = names_[c].size();
+    const auto col = column(c);
     for (size_t r = 0; r < n; ++r) {
-      Value v = columns_[c].get(r);
+      Value v = col.get(r);
       cells[c + 1].push_back(is_null(v) ? std::string("NaN") : value_to_string(v));
       widths[c + 1] = std::max(widths[c + 1], cells[c + 1].back().size());
     }
@@ -311,7 +446,7 @@ Table read_csv_string(const std::string &content, char separator) {
       if (all_double && !all_int && !parse_double(row[c], &dv))
         all_double = false;
     }
-    Column col;
+    ColumnBlock col;
     if (all_int) {
       std::vector<int64_t> values(n_rows, 0);
       for (size_t r = 0; r < n_rows; ++r) {
@@ -319,7 +454,7 @@ Table read_csv_string(const std::string &content, char separator) {
           parse_int64(fields[r], &values[r]);
       }
       bool any_null = std::find(valid.begin(), valid.end(), 0) != valid.end();
-      col = Column::from_int64(std::move(values), std::move(valid));
+      col = ColumnBlock::from_int64(std::move(values), std::move(valid));
       if (any_null)
         col = col.cast(ColumnType::Float64);
     } else if (all_double) {
@@ -328,9 +463,9 @@ Table read_csv_string(const std::string &content, char separator) {
         if (valid[r])
           parse_double(fields[r], &values[r]);
       }
-      col = Column::from_doubles(std::move(values));
+      col = ColumnBlock::from_doubles(std::move(values));
     } else {
-      col = Column::from_strings(std::move(fields), std::move(valid));
+      col = ColumnBlock::from_strings(std::move(fields), std::move(valid));
     }
     table.add_column(name, std::move(col));
   }
