@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### New Features
 
+- `ColumnType` now uses ONNX `TensorProto::DataType` identifiers for all
+  standard numeric types, with onnx-light-compatible `TIMESTAMP` and `DURATION`
+  extensions. Numeric columns support integer, floating-point, boolean and
+  complex formats, including low-precision float and sub-byte types; Python
+  conversions preserve NumPy dtypes and use `ml_dtypes` for extended formats.
 - `DataCube`, implemented in C++ and exposed to Python:
   loading from dataframes, list of dictionaries, CSV and zip files, formulas,
   deduplication of recent rows, pivot views with aggregation, side-by-side
@@ -21,9 +26,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Replace `Column` with `ColumnBlock` in the C++ and Python APIs. A block stores
   homogeneous columns contiguously in column-major order; `Table` keeps their
   logical order separately and can consolidate multiple blocks of the same type.
+- Mixed numeric and temporal metrics in side-by-side results retain their scalar
+  types instead of being converted to strings. `ColumnType` keeps its existing
+  `Int64`, `Float64`, `String`, `DateTime` and `Duration` names as aliases.
 
 ### Bug Fixes
 
+- Preserve exact `uint64` side-by-side comparisons, infer complex types from
+  Python numeric sequences, and avoid order-dependent signed integer sum
+  overflow when intermediate values cancel.
 - Timestamps outside the range of int64 nanoseconds (years 1677-2262) are rejected
   instead of overflowing, a float time outside that range raises `ValueError`
   (both found by the fuzzers).
