@@ -1056,10 +1056,10 @@ SideBySide DataCube::sbs(
         const std::string &n1 = configs[i].first;
         const std::string &n2 = configs[j].first;
         std::vector<int64_t> nn(nr), nv(nr), vn(nr), vv(nr), lt(nr), eq(nr), gt(nr);
-        std::vector<double> pi(nr), pj(nr);
-        std::vector<int64_t> pi_duration(nr), pj_duration(nr);
-        std::vector<uint8_t> pi_valid(nr), pj_valid(nr);
-        std::vector<Value> pi_complex(nr), pj_complex(nr);
+        std::vector<double> pi(duration || complex ? 0 : nr), pj(duration || complex ? 0 : nr);
+        std::vector<int64_t> pi_duration(duration ? nr : 0), pj_duration(duration ? nr : 0);
+        std::vector<uint8_t> pi_valid(duration ? nr : 0), pj_valid(duration ? nr : 0);
+        std::vector<Value> pi_complex(complex ? nr : 0), pj_complex(complex ? nr : 0);
         for (size_t r = 0; r < nr; ++r) {
           const bool an = si.is_null(r), bn = sj.is_null(r);
           nn[r] = an && bn;
@@ -1085,10 +1085,11 @@ SideBySide DataCube::sbs(
             pi_complex[r] = an ? Value{} : bn ? Value(std::complex<double>{}) : a;
             pj_complex[r] = bn ? Value{} : an ? Value(std::complex<double>{}) : b;
           } else {
+            const int comparison = compare_values(si.get(r), sj.get(r));
+            lt[r] = !an && !bn && comparison < 0;
+            eq[r] = !an && !bn && comparison == 0;
+            gt[r] = !an && !bn && comparison > 0;
             const double a = si.as_double(r), b = sj.as_double(r);
-            lt[r] = a < b;
-            eq[r] = a == b;
-            gt[r] = a > b;
             const double mask = (!an && !bn) ? 1.0 : 0.0;
             pi[r] = a * mask;
             pj[r] = b * mask;

@@ -94,6 +94,13 @@ def _object_to_column(arr: np.ndarray) -> ColumnBlock:
     present = arr[~missing]
     if present.size == 0:
         return ColumnBlock.from_float64(np.full(arr.shape[0], np.nan, dtype=np.float64))
+    if any(isinstance(v, (complex, np.complexfloating)) for v in present) and all(
+        isinstance(
+            v, (bool, int, float, complex, np.bool_, np.integer, np.floating, np.complexfloating)
+        )
+        for v in present
+    ):
+        return ColumnBlock.from_values([None if m else to_value(v) for v, m in zip(arr, missing)])
     if all(isinstance(v, np.generic) and v.dtype == present[0].dtype for v in present):
         dtype = present[0].dtype
         if dtype in _NUMERIC_TYPES:

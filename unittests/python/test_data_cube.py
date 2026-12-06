@@ -105,6 +105,10 @@ class TestColumnBlock(unittest.TestCase):
         self.assertEqual(4.0, aggregate(column, [0, 1, 2], "var"))
         with self.assertRaises(ValueError):
             column.cast(ColumnType.DOUBLE)
+        sequence = to_column([1 + 2j, 3 + 4j])
+        self.assertEqual(ColumnType.COMPLEX128, sequence.type)
+        self.assertEqual(4 + 6j, aggregate(sequence, [0, 1], "sum"))
+        self.assertEqual(2 + 3j, aggregate(sequence, [0, 1], "mean"))
 
     def test_numeric_byteorder_and_strides(self):
         for dtype in (">i2", ">f4", ">c16"):
@@ -213,6 +217,21 @@ class TestColumnBlock(unittest.TestCase):
 
 
 class TestDataCube(ExtTestCase):
+    def test_uint64_side_by_side_comparisons_are_exact(self):
+        first = 2**53
+        df = pandas.DataFrame(
+            {
+                "date": pandas.to_datetime(["2025-01-01"] * 2),
+                "run": ["A", "B"],
+                "model": ["M1", "M1"],
+                "value": np.array([first, first + 1], dtype=np.uint64),
+            }
+        )
+        cube = DataCube(df, keys=["run", "model"], values=["value"]).load()
+        _, _, col = cube.sbs(dict(A=dict(run="A"), B=dict(run="B")))
+        self.assertEqual(1, col[("value", "A<B", "")].iloc[0])
+        self.assertEqual(0, col[("value", "A==B", "")].iloc[0])
+
     def test_numeric_dtype_views_and_comparisons(self):
         for dtype in (np.float32, np.uint64, ml_dtypes.float6_e2m3fn, np.complex64):
             with self.subTest(dtype=dtype):

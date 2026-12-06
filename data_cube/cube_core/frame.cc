@@ -50,6 +50,50 @@ std::pair<int64_t, int64_t> temporal_divmod(const ColumnBlock &column, const siz
   return {q, r};
 }
 
+template <typename Get> std::pair<int64_t, int64_t> integer_divmod(size_t size, Get get) {
+  if (size > static_cast<size_t>(std::numeric_limits<int64_t>::max()))
+    throw std::overflow_error("Integer group is too large to sum.");
+  const auto n = static_cast<int64_t>(size);
+  int64_t q = 0, r = 0;
+  for (size_t i = 0; i < size; ++i) {
+    const int64_t value = get(i);
+    q += value / n;
+    const int64_t rem = value % n;
+    if (rem > 0 && r >= n - rem) {
+      ++q;
+      r -= n - rem;
+    } else if (rem < 0 && r <= -n - rem) {
+      --q;
+      r += n + rem;
+    } else {
+      r += rem;
+    }
+  }
+  if (q < 0 && r > 0) {
+    ++q;
+    r -= n;
+  } else if (q > 0 && r < 0) {
+    --q;
+    r += n;
+  }
+  return {q, r};
+}
+
+int64_t checked_integer_sum(const ColumnBlock &column, const std::vector<size_t> &rows) {
+  if (rows.empty())
+    return 0;
+  const auto [q, r] = integer_divmod(rows.size(), [&](size_t i) {
+    const Value value = column.get(rows[i]);
+    return std::holds_alternative<bool>(value) ? static_cast<int64_t>(std::get<bool>(value))
+                                               : std::get<int64_t>(value);
+  });
+  const auto n = static_cast<int64_t>(rows.size());
+  if (q > (std::numeric_limits<int64_t>::max() - std::max(r, int64_t{0})) / n ||
+      q < (std::numeric_limits<int64_t>::min() - std::min(r, int64_t{0})) / n)
+    throw std::overflow_error("Integer sum exceeds the int64 range.");
+  return q * n + r;
+}
+
 // Exact temporal variance numerators and integer boundaries can require 256 bits.
 struct UInt256 {
   std::array<uint32_t, 8> words{};
@@ -622,25 +666,19 @@ Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
         }
         return sum;
       }
-      int64_t sum = 0;
-      for (size_t r : valid) {
-        const auto value = column.get(r);
-        const auto integer = std::holds_alternative<bool>(value)
-                                 ? static_cast<int64_t>(std::get<bool>(value))
-                                 : std::get<int64_t>(value);
-        if ((integer > 0 && sum > std::numeric_limits<int64_t>::max() - integer) ||
-            (integer < 0 && sum < std::numeric_limits<int64_t>::min() - integer))
-          throw std::overflow_error("Signed integer sum exceeds the int64 range.");
-        sum += integer;
-      }
-      return sum;
+      return checked_integer_sum(column, valid);
     }
     if (aggregation == "sum" || aggregation == "mean" || aggregation == "std" ||
         aggregation == "var" || aggregation == "median") {
       const bool complex = column_type_is_complex(column.type());
+      std::complex<long double> sum{};
+      if (aggregation == "sum") {
+        for (size_t r : valid)
+          sum += value_as_complex(column.get(r));
+        return complex ? Value(std::complex<double>(sum)) : Value(static_cast<double>(sum.real()));
+      }
       std::vector<std::complex<long double>> values;
       values.reserve(valid.size());
-      std::complex<long double> sum{};
       for (size_t r : valid) {
         values.push_back(value_as_complex(column.get(r)));
         sum += values.back();
@@ -648,8 +686,6 @@ Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
       const auto scalar = [complex](std::complex<long double> v) -> Value {
         return complex ? Value(std::complex<double>(v)) : Value(static_cast<double>(v.real()));
       };
-      if (aggregation == "sum")
-        return scalar(sum);
       if (values.empty())
         return scalar({std::numeric_limits<long double>::quiet_NaN(), 0});
       if (aggregation == "mean")

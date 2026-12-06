@@ -272,6 +272,18 @@ TEST(ColumnBlock, ExactIntegerObjectCasts) {
   EXPECT_EQ(positive.get(0), target.get(0));
 }
 
+TEST(ColumnBlock, SignedIntegerSumAllowsCancellationWithoutOverflow) {
+  const int64_t maximum = std::numeric_limits<int64_t>::max();
+  const auto forward = ColumnBlock::from_int64({maximum, 1, -1});
+  const auto reordered = ColumnBlock::from_int64({maximum, -1, 1});
+  EXPECT_EQ(Value(maximum), aggregate(forward, {0, 1, 2}, "sum"));
+  EXPECT_EQ(Value(maximum), aggregate(reordered, {0, 1, 2}, "sum"));
+  EXPECT_THROW(aggregate(ColumnBlock::from_int64({maximum, 1}), {0, 1}, "sum"),
+               std::overflow_error);
+  const int64_t minimum = std::numeric_limits<int64_t>::min();
+  EXPECT_EQ(Value(minimum), aggregate(ColumnBlock::from_int64({minimum, -1, 1}), {0, 1, 2}, "sum"));
+}
+
 TEST(Frame, StackPreservesMixedTemporalScalars) {
   constexpr int64_t large = 9'007'199'254'740'993;
   Frame frame;
