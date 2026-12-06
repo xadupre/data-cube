@@ -26,11 +26,22 @@ The repository follows the same organisation as
 Data model
 ++++++++++
 
-A :cpp:class:`data_cube::ColumnBlock` stores multiple columns of the same type:
-``int64``, ``float64``, ``string``, ``datetime`` or ``duration``. Timestamps and
-durations expose C++ chrono time points and elapsed times respectively, backed by
+A :cpp:class:`data_cube::ColumnBlock` stores multiple columns of the same type.
+``ColumnType`` uses the signed 32-bit identifiers of ONNX ``TensorProto::DataType``
+(0 through 28), including all integer, floating-point, boolean and complex formats.
+Like onnx-light, it adds ``TIMESTAMP`` / ``DateTime`` (1001) and ``DURATION`` /
+``Duration`` (1002). ``UNDEFINED`` is not a storage type.
+The existing ``Int64``, ``Float64`` and ``String`` names remain available as
+aliases of ``INT64``, ``DOUBLE`` and ``STRING``. Timestamps and durations expose
+C++ chrono time points and elapsed times respectively, backed by
 signed 64-bit nanosecond counts. Python conversions preserve them as
 ``datetime64[ns]`` and ``timedelta64[ns]`` rather than converting to numbers.
+Numeric Python conversions retain the NumPy dtype; ``ml_dtypes`` provides the
+bfloat16, float8/6/4 and int4/2 variants. Sub-byte formats use one byte per cell
+internally (not ONNX's packed tensor representation). ``from_numeric()`` and
+``numeric_bytes()`` exchange native-endian bytes. Explicit casts validate integer
+ranges and round floating-point values to nearest, ties to even (E8M0 midpoint
+ties round upward). IEEE formats overflow to infinity; finite-only formats saturate.
 Values are contiguous in column-major order, at offset
 ``column * num_rows + row``. Floats use NaN as missing values; integers,
 timestamps and durations have a contiguous validity mask with the same layout. String
@@ -42,7 +53,16 @@ the old raw ``strings()`` accessor; use ``get()`` or ``string_at()`` for decoded
 values and ``is_null()`` instead of ``valid()`` for string missingness.
 
 A value that does not fit promotes the entire block (``int64`` + ``float64``
-gives ``float64``, anything with a string gives a string).
+gives ``float64``, anything with a string gives a string). Explicitly typed narrow
+numeric blocks retain their dtype on numeric assignment, rejecting nonintegral or
+out-of-range integer values rather than wrapping. Incompatible numeric and temporal
+types merge into ``Object`` (1003), preserving each scalar's type and precision.
+This keeps stacked mixed-metric side-by-side results usable for arithmetic.
+``Object`` stores C++ scalar variants, not Python objects.
+Masked integer formats other than legacy int64, and masked float4/6 arrays
+without NaN, export as object arrays. Int64 retains its existing float64 export
+when missing values are present. Valid temporal values using NumPy's
+reserved NaT count are rejected, including inside heterogeneous blocks.
 
 A :cpp:class:`data_cube::Table` holds one or more blocks per type. Adding a block
 shares its storage instead of copying its values. A separate index preserves
@@ -61,6 +81,13 @@ The cube uses the timestamp type for its time level. Temporal ``min``, ``max``,
 returns a duration. Fractional nanoseconds are truncated toward zero.
 ``sum`` is defined for durations (zero for an empty group), not timestamps.
 ``count``, ``size`` and ``nunique`` return integer counts as with other types.
+Numeric selections (``min``, ``max``, ``first``, ``last``) preserve the input type,
+including empty groups. Other numeric reductions accumulate in widened types:
+integer sums return int64 or uint64 with overflow checks; real and complex
+reductions return float64 and complex128 respectively. Complex ordering is
+lexicographic (real component, then imaginary component), and complex variance
+and standard deviation return real values using squared magnitudes.
+Change detection requires real-valued metrics and rejects complex inputs.
 
 Loading
 +++++++

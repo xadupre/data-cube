@@ -12,6 +12,7 @@ platforms = ["linux-64", "osx-arm64", "win-64"]
 python = ">=3.12"
 numpy = ">=2.0"
 pandas = ">=2.2"
+ml_dtypes = ">=0.5.4"
 cmake = ">=3.26"
 ninja = "*"
 nanobind = ">=2.4"

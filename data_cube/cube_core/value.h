@@ -6,10 +6,13 @@
 
 #include <chrono>
 #include <compare>
+#include <complex>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <variant>
+
+#include "cube_core/column_type.h"
 
 namespace data_cube {
 
@@ -39,20 +42,12 @@ struct Duration {
   auto operator<=>(const Duration &) const = default;
 };
 
-/// Physical type of a column.
-enum class ColumnType : uint8_t {
-  Int64 = 0,    ///< signed 64-bit integers with a validity mask
-  Float64 = 1,  ///< doubles, missing values are NaN
-  String = 2,   ///< Dictionary-encoded UTF-8 strings (-1 means missing)
-  DateTime = 3, ///< timestamps (nanoseconds) with a validity mask
-  Duration = 4, ///< elapsed time (nanoseconds) with a validity mask
-};
-
 /**
  * A scalar value. ``std::monostate`` stands for a missing value
  * (``None`` or ``NaN`` in Python).
  */
-using Value = std::variant<std::monostate, int64_t, double, std::string, Timestamp, Duration>;
+using Value = std::variant<std::monostate, int64_t, double, std::string, Timestamp, Duration,
+                           uint64_t, std::complex<double>, bool>;
 
 /// Returns the name of a column type (``int64``, ``float64``, ``object``, ``datetime64[ns]``).
 const char *column_type_name(ColumnType type);
@@ -60,11 +55,14 @@ const char *column_type_name(ColumnType type);
 /// Tells if a value is missing (monostate or NaN).
 bool is_null(const Value &value);
 
-/// Tells if a value is a number (int64 or double, NaN included).
+/// Tells if a value is numeric (including unsigned integers, bool and complex).
 bool is_number(const Value &value);
 
-/// Converts a numerical value into a double, NaN if the value is not a number.
+/// Converts a real numeric value into a double, NaN for non-real values.
 double value_as_double(const Value &value);
+
+/// Numeric components without reducing integer precision.
+std::complex<long double> value_as_complex(const Value &value);
 
 /**
  * Compares two values. Missing values are greater than anything else

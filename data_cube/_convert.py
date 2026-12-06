@@ -7,15 +7,49 @@ import datetime
 from typing import Any, Dict, List, Sequence
 import numpy as np
 import pandas
+import ml_dtypes
 from .cube_py._cubepy import ColumnBlock, ColumnType, Duration, Frame, Table, Timestamp
 
 _TIMESTAMPS = (Timestamp, datetime.date, np.datetime64)
 _DURATIONS = (Duration, datetime.timedelta, np.timedelta64)
 
+_NUMERIC_DTYPES = {
+    ColumnType.FLOAT: np.dtype("float32"),
+    ColumnType.UINT8: np.dtype("uint8"),
+    ColumnType.INT8: np.dtype("int8"),
+    ColumnType.UINT16: np.dtype("uint16"),
+    ColumnType.INT16: np.dtype("int16"),
+    ColumnType.INT32: np.dtype("int32"),
+    ColumnType.INT64: np.dtype("int64"),
+    ColumnType.BOOL: np.dtype("bool"),
+    ColumnType.FLOAT16: np.dtype("float16"),
+    ColumnType.DOUBLE: np.dtype("float64"),
+    ColumnType.UINT32: np.dtype("uint32"),
+    ColumnType.UINT64: np.dtype("uint64"),
+    ColumnType.COMPLEX64: np.dtype("complex64"),
+    ColumnType.COMPLEX128: np.dtype("complex128"),
+    ColumnType.BFLOAT16: np.dtype(ml_dtypes.bfloat16),
+    ColumnType.FLOAT8E4M3FN: np.dtype(ml_dtypes.float8_e4m3fn),
+    ColumnType.FLOAT8E4M3FNUZ: np.dtype(ml_dtypes.float8_e4m3fnuz),
+    ColumnType.FLOAT8E5M2: np.dtype(ml_dtypes.float8_e5m2),
+    ColumnType.FLOAT8E5M2FNUZ: np.dtype(ml_dtypes.float8_e5m2fnuz),
+    ColumnType.UINT4: np.dtype(ml_dtypes.uint4),
+    ColumnType.INT4: np.dtype(ml_dtypes.int4),
+    ColumnType.FLOAT4E2M1: np.dtype(ml_dtypes.float4_e2m1fn),
+    ColumnType.FLOAT8E8M0: np.dtype(ml_dtypes.float8_e8m0fnu),
+    ColumnType.UINT2: np.dtype(ml_dtypes.uint2),
+    ColumnType.INT2: np.dtype(ml_dtypes.int2),
+    ColumnType.FLOAT6E2M3: np.dtype(ml_dtypes.float6_e2m3fn),
+    ColumnType.FLOAT6E3M2: np.dtype(ml_dtypes.float6_e3m2fn),
+}
+_NUMERIC_TYPES = {dtype: coltype for coltype, dtype in _NUMERIC_DTYPES.items()}
+
 
 def _is_missing(value: Any) -> bool:
     if value is None:
         return True
+    if isinstance(value, np.generic) and value.dtype in _NUMERIC_TYPES:
+        return bool(np.isnan(value))
     try:
         res = pandas.isna(value)
     except (TypeError, ValueError):
@@ -41,6 +75,10 @@ def to_value(value: Any) -> Any:
         return int(value)
     if isinstance(value, (float, np.floating)):
         return float(value)
+    if isinstance(value, (complex, np.complexfloating)):
+        return complex(value)
+    if isinstance(value, np.generic) and value.dtype in _NUMERIC_TYPES:
+        return float(value) if value.dtype.name.startswith(("float", "bfloat")) else int(value)
     if isinstance(value, str):
         return value
     if isinstance(value, _TIMESTAMPS):
@@ -52,10 +90,18 @@ def to_value(value: Any) -> Any:
 
 
 def _object_to_column(arr: np.ndarray) -> ColumnBlock:
-    missing = np.asarray(pandas.isna(arr), dtype=bool)
+    missing = np.array([_is_missing(v) for v in arr], dtype=bool)
     present = arr[~missing]
     if present.size == 0:
         return ColumnBlock.from_float64(np.full(arr.shape[0], np.nan, dtype=np.float64))
+    if all(isinstance(v, np.generic) and v.dtype == present[0].dtype for v in present):
+        dtype = present[0].dtype
+        if dtype in _NUMERIC_TYPES:
+            values = np.zeros(arr.shape[0], dtype=dtype)
+            values[~missing] = present
+            return ColumnBlock.from_numeric(
+                _NUMERIC_TYPES[dtype], values.view(np.uint8), (~missing).astype(np.uint8)
+            )
     for types, factory in (
         (_TIMESTAMPS, ColumnBlock.from_timestamps),
         (_DURATIONS, ColumnBlock.from_durations),
@@ -70,12 +116,28 @@ def _object_to_column(arr: np.ndarray) -> ColumnBlock:
         for v in present
     ):
         if all(isinstance(v, (bool, int, np.bool_, np.integer)) for v in present):
+            if any(int(v) > np.iinfo(np.int64).max for v in present):
+                if all(int(v) >= 0 for v in present):
+                    values = np.zeros(arr.shape[0], dtype=np.uint64)
+                    values[~missing] = [int(v) for v in present]
+                    return ColumnBlock.from_numeric(
+                        ColumnType.UINT64, values.view(np.uint8), (~missing).astype(np.uint8)
+                    )
+                column = ColumnBlock(ColumnType.Object, arr.shape[0])
+                for i, value in enumerate(arr):
+                    column.set(i, to_value(value))
+                return column
             values = np.zeros(arr.shape[0], dtype=np.int64)
             values[~missing] = [int(v) for v in present]
             return ColumnBlock.from_int64(values, (~missing).astype(np.uint8))
         values = np.full(arr.shape[0], np.nan, dtype=np.float64)
         values[~missing] = [float(v) for v in present]
         return ColumnBlock.from_float64(values)
+    if any(isinstance(v, _TIMESTAMPS + _DURATIONS + (complex,)) for v in present):
+        column = ColumnBlock(ColumnType.Object, arr.shape[0])
+        for i, value in enumerate(arr):
+            column.set(i, to_value(value))
+        return column
     return ColumnBlock.from_strings(
         [None if m else (v if isinstance(v, str) else str(v)) for v, m in zip(arr, missing)]
     )
@@ -112,12 +174,11 @@ def to_column(values: Any, size: int = -1) -> ColumnBlock:
             arr[:] = list(values)
     assert arr.ndim == 1, f"Only 1D arrays are supported, shape={arr.shape}"
     kind = arr.dtype.kind
-    if kind == "b":
-        return ColumnBlock.from_int64(np.ascontiguousarray(arr, dtype=np.int64))
-    if kind in "iu":
-        return ColumnBlock.from_int64(np.ascontiguousarray(arr, dtype=np.int64))
-    if kind == "f":
-        return ColumnBlock.from_float64(np.ascontiguousarray(arr, dtype=np.float64))
+    dtype = arr.dtype.newbyteorder("=")
+    if dtype in _NUMERIC_TYPES:
+        native = np.ascontiguousarray(arr, dtype=dtype)
+        storage = native.astype(np.uint8) if kind == "b" else native.view(np.uint8)
+        return ColumnBlock.from_numeric(_NUMERIC_TYPES[dtype], storage)
     if kind == "M":
         ns = arr.astype("datetime64[ns]")
         valid = (~np.isnat(ns)).astype(np.uint8)
@@ -149,21 +210,48 @@ def column_to_numpy(column: ColumnBlock) -> np.ndarray:
         if column.null_count() == 0:
             return column.to_int64()
         return column.to_float64()
+    if t in _NUMERIC_DTYPES:
+        arr = column.to_numeric_bytes().view(_NUMERIC_DTYPES[t])
+        missing = ~column.valid().astype(bool)
+        if missing.any():
+            if (
+                arr.dtype.kind in "biu"
+                or arr.dtype.name.startswith(("int", "uint"))
+                or t in (ColumnType.FLOAT4E2M1, ColumnType.FLOAT6E2M3, ColumnType.FLOAT6E3M2)
+            ):
+                # Object arrays keep uint64 values exact when a mask is needed.
+                arr = arr.astype(object)
+            arr[missing] = np.nan
+        return arr
     if t in (ColumnType.DateTime, ColumnType.Duration):
         dtype = "datetime64[ns]" if t == ColumnType.DateTime else "timedelta64[ns]"
         values = column.to_int64()
         valid = column.valid().astype(bool)
-        if t == ColumnType.Duration and np.any(valid & (values == np.iinfo(np.int64).min)):
-            raise ValueError("A valid duration cannot use NumPy's reserved NaT value.")
+        if np.any(valid & (values == np.iinfo(np.int64).min)):
+            raise ValueError("A valid temporal value cannot use NumPy's reserved NaT value.")
         arr = values.view(dtype)
         if not valid.all():
             arr = arr.copy()
             arr[~valid] = np.array("NaT", dtype=dtype)
         return arr
+    if t == ColumnType.Object:
+        values = column.to_list()
+        arr = np.empty(len(values), dtype=object)
+        arr[:] = [_scalar_to_python(v) for v in values]
+        return arr
     values = column.to_strings()
     arr = np.empty(len(values), dtype=object)
     arr[:] = [np.nan if v is None else v for v in values]
     return arr
+
+
+def _scalar_to_python(value: Any) -> Any:
+    if isinstance(value, (Timestamp, Duration)):
+        if value.ns == np.iinfo(np.int64).min:
+            raise ValueError("A valid temporal value cannot use NumPy's reserved NaT value.")
+        factory = pandas.Timestamp if isinstance(value, Timestamp) else pandas.Timedelta
+        return factory(value.ns, unit="ns")
+    return np.nan if value is None else value
 
 
 def dataframe_to_table(df: pandas.DataFrame) -> Table:

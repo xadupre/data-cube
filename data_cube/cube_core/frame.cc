@@ -223,8 +223,7 @@ ColumnType merged_type(const std::vector<const ColumnBlock *> &columns) {
   }
   if (first && !columns.empty()) {
     const ColumnType declared = columns.front()->type();
-    if ((declared == ColumnType::DateTime || declared == ColumnType::Duration) &&
-        std::all_of(columns.begin(), columns.end(),
+    if (std::all_of(columns.begin(), columns.end(),
                     [declared](const ColumnBlock *c) { return c->type() == declared; }))
       return declared;
   }
@@ -610,20 +609,71 @@ Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
   }
   if (column.type() == ColumnType::DateTime || column.type() == ColumnType::Duration)
     return temporal_aggregate(column, valid, aggregation);
+  if (column.is_numeric()) {
+    if (aggregation == "sum" && column_type_is_integer(column.type())) {
+      if (column_type_is_unsigned(column.type()) && column.type() != ColumnType::BOOL) {
+        uint64_t sum = 0;
+        for (size_t r : valid) {
+          const auto value = column.get(r);
+          const auto integer = std::get<uint64_t>(value);
+          if (integer > std::numeric_limits<uint64_t>::max() - sum)
+            throw std::overflow_error("Unsigned integer sum exceeds the uint64 range.");
+          sum += integer;
+        }
+        return sum;
+      }
+      int64_t sum = 0;
+      for (size_t r : valid) {
+        const auto value = column.get(r);
+        const auto integer = std::holds_alternative<bool>(value)
+                                 ? static_cast<int64_t>(std::get<bool>(value))
+                                 : std::get<int64_t>(value);
+        if ((integer > 0 && sum > std::numeric_limits<int64_t>::max() - integer) ||
+            (integer < 0 && sum < std::numeric_limits<int64_t>::min() - integer))
+          throw std::overflow_error("Signed integer sum exceeds the int64 range.");
+        sum += integer;
+      }
+      return sum;
+    }
+    if (aggregation == "sum" || aggregation == "mean" || aggregation == "std" ||
+        aggregation == "var" || aggregation == "median") {
+      const bool complex = column_type_is_complex(column.type());
+      std::vector<std::complex<long double>> values;
+      values.reserve(valid.size());
+      std::complex<long double> sum{};
+      for (size_t r : valid) {
+        values.push_back(value_as_complex(column.get(r)));
+        sum += values.back();
+      }
+      const auto scalar = [complex](std::complex<long double> v) -> Value {
+        return complex ? Value(std::complex<double>(v)) : Value(static_cast<double>(v.real()));
+      };
+      if (aggregation == "sum")
+        return scalar(sum);
+      if (values.empty())
+        return scalar({std::numeric_limits<long double>::quiet_NaN(), 0});
+      if (aggregation == "mean")
+        return scalar(sum / static_cast<long double>(values.size()));
+      if (aggregation == "median") {
+        std::sort(values.begin(), values.end(), [](const auto &a, const auto &b) {
+          return a.real() != b.real() ? a.real() < b.real() : a.imag() < b.imag();
+        });
+        const size_t mid = values.size() / 2;
+        return scalar(values.size() % 2 ? values[mid]
+                                        : values[mid - 1] / 2.0L + values[mid] / 2.0L);
+      }
+      if (values.size() < 2)
+        return std::nan("");
+      const auto mean = sum / static_cast<long double>(values.size());
+      long double squared = 0;
+      for (const auto &v : values)
+        squared += std::norm(v - mean);
+      const auto variance = squared / static_cast<long double>(values.size() - 1);
+      return static_cast<double>(aggregation == "var" ? variance : std::sqrt(variance));
+    }
+  }
   if (aggregation == "sum") {
     switch (column.type()) {
-    case ColumnType::Int64: {
-      int64_t s = 0;
-      for (size_t r : valid)
-        s += column.int_at(r);
-      return s;
-    }
-    case ColumnType::Float64: {
-      double s = 0;
-      for (size_t r : valid)
-        s += column.double_at(r);
-      return s;
-    }
     case ColumnType::String: {
       std::string s;
       for (size_t r : valid)
@@ -637,39 +687,19 @@ Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
   if (!column.is_numeric())
     throw std::invalid_argument("Aggregation '" + aggregation +
                                 "' is only supported for numerical columns.");
-  std::vector<double> x;
-  x.reserve(valid.size());
-  for (size_t r : valid)
-    x.push_back(column.as_double(r));
-  const double nan = std::nan("");
-  if (aggregation == "mean") {
-    if (x.empty())
-      return nan;
-    return std::accumulate(x.begin(), x.end(), 0.0) / static_cast<double>(x.size());
-  }
-  if (aggregation == "median") {
-    if (x.empty())
-      return nan;
-    std::sort(x.begin(), x.end());
-    const size_t n = x.size();
-    return n % 2 == 1 ? x[n / 2] : (x[n / 2 - 1] + x[n / 2]) / 2;
-  }
-  if (aggregation == "std" || aggregation == "var") {
-    if (x.size() < 2)
-      return nan;
-    const double m = std::accumulate(x.begin(), x.end(), 0.0) / static_cast<double>(x.size());
-    double s = 0;
-    for (double v : x)
-      s += (v - m) * (v - m);
-    const double var = s / static_cast<double>(x.size() - 1);
-    return aggregation == "var" ? var : std::sqrt(var);
-  }
   throw std::invalid_argument("Unsupported aggregation '" + aggregation + "'.");
 }
 
 ColumnBlock aggregate_groups(const ColumnBlock &column,
                              const std::vector<std::vector<size_t>> &groups,
                              const std::string &aggregation) {
+  if (column.is_numeric() && (aggregation == "first" || aggregation == "last" ||
+                              aggregation == "min" || aggregation == "max")) {
+    ColumnBlock result(column.type());
+    for (const auto &group : groups)
+      result.push_back(aggregate(column, group, aggregation));
+    return result;
+  }
   if ((column.type() == ColumnType::DateTime || column.type() == ColumnType::Duration) &&
       (aggregation == "first" || aggregation == "last" || aggregation == "min" ||
        aggregation == "max" || aggregation == "mean" || aggregation == "median" ||

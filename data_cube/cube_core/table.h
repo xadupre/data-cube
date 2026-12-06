@@ -4,7 +4,7 @@
  */
 #pragma once
 
-#include <array>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -38,7 +38,9 @@ public:
   }
   /// Returns the physical blocks for a type, independently of the logical order.
   const std::vector<ColumnBlock> &blocks(ColumnType type) const {
-    return blocks_by_type_.at(static_cast<size_t>(type));
+    const auto it = blocks_by_type_.find(type);
+    static const std::vector<ColumnBlock> empty;
+    return it == blocks_by_type_.end() ? empty : it->second;
   }
 
   /**
@@ -106,8 +108,7 @@ private:
 
   size_t num_rows_ = 0;
   std::vector<std::string> names_;
-  std::array<std::vector<ColumnBlock>, static_cast<size_t>(ColumnType::Duration) + 1>
-      blocks_by_type_;
+  std::map<ColumnType, std::vector<ColumnBlock>> blocks_by_type_;
   std::vector<ColumnLocation> column_order_;
   std::unordered_map<std::string, size_t> positions_;
 };

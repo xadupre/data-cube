@@ -99,6 +99,14 @@ TEST(Value, Compare) {
   EXPECT_GT(compare_values(std::nan(""), 1.0), 0);
   EXPECT_EQ("1.0", format_double(1.0));
   EXPECT_EQ("1e-05", format_double(1e-5));
+  const auto top = std::numeric_limits<uint64_t>::max();
+  EXPECT_LT(compare_values(top - 1, top), 0);
+  EXPECT_LT(compare_values(top, std::ldexp(1.0, 64)), 0);
+  EXPECT_GT(compare_values(top, std::numeric_limits<int64_t>::max()), 0);
+  EXPECT_LT(compare_values(int64_t{-1}, top), 0);
+  EXPECT_EQ(compare_values(true, uint64_t{1}), 0);
+  EXPECT_GT(compare_values(std::complex<double>{1, 1}, int64_t{1}), 0);
+  EXPECT_LT(compare_values(uint64_t{1}, 1.5), 0);
 }
 
 TEST(ColumnBlock, TemporalReductions) {
@@ -207,6 +215,90 @@ TEST(ColumnBlock, Promotion) {
   c.push_back(std::string("x"));
   EXPECT_EQ(ColumnType::String, c.type());
   EXPECT_EQ((std::vector<std::string>{"1.0", "2.5", "", "x"}), strings(c));
+}
+
+TEST(ColumnBlock, AllNumericStorageOperations) {
+  for (int id = 1; id <= 28; ++id) {
+    const auto type = static_cast<ColumnType>(id);
+    if (!column_type_is_numeric(type))
+      continue;
+    SCOPED_TRACE(column_type_name(type));
+    ColumnBlock block(type, 3, 2);
+    for (size_t c = 0; c < 2; ++c) {
+      block.set(0, c, int64_t{1});
+      block.set(2, c, int64_t{1});
+    }
+    EXPECT_EQ(type, block.type());
+    EXPECT_EQ(2u, block.null_count());
+    auto snapshot = block.column(1);
+    snapshot.set(0, Value{});
+    EXPECT_FALSE(block.is_null(0, 1));
+    auto taken = block.take({2, 1, 0});
+    taken.replace_column(0, snapshot);
+    EXPECT_TRUE(taken.is_null(0, 0));
+    taken.drop_column(0);
+    EXPECT_FALSE(taken.is_null(0));
+    taken.append(snapshot);
+    EXPECT_EQ(6u, taken.size());
+    EXPECT_TRUE(taken.is_null(3));
+    EXPECT_EQ(type, taken.type());
+    auto restored = ColumnBlock::from_numeric(type, block.column(0).numeric_bytes(), {1, 0, 1});
+    EXPECT_EQ(block.column(0).numeric_bytes(), restored.numeric_bytes());
+    EXPECT_TRUE(restored.is_null(1));
+    const auto result = aggregate_groups(restored, {{0, 2}, {1}}, "min");
+    EXPECT_EQ(type, result.type());
+    EXPECT_TRUE(result.is_null(1));
+    EXPECT_EQ(2.0L, value_as_complex(aggregate(restored, {0, 1, 2}, "sum")).real());
+    Table table;
+    table.add_block({"a", "b"}, block);
+    table.add_column("c", snapshot);
+    table.consolidate();
+    ASSERT_EQ(1u, table.blocks(type).size());
+    EXPECT_EQ(3u, table.blocks(type).front().num_columns());
+    EXPECT_TRUE(table.column("c").is_null(0));
+  }
+}
+
+TEST(ColumnBlock, ExactIntegerObjectCasts) {
+  const int64_t maximum = std::numeric_limits<int64_t>::max();
+  const auto column = ColumnBlock::from_int64({maximum, -maximum});
+  const auto mixed = column.cast(ColumnType::Object);
+  EXPECT_EQ(Value(maximum), mixed.cast(ColumnType::Int64).get(0));
+  EXPECT_EQ(Value(Timestamp{maximum}), mixed.cast(ColumnType::DateTime).get(0));
+  const auto positive = ColumnBlock::from_int64({maximum}).cast(ColumnType::UINT64);
+  EXPECT_EQ(Value(static_cast<uint64_t>(maximum)), positive.get(0));
+  ColumnBlock target(ColumnType::UINT64, 1);
+  target.set(0, maximum);
+  EXPECT_EQ(positive.get(0), target.get(0));
+}
+
+TEST(Frame, StackPreservesMixedTemporalScalars) {
+  constexpr int64_t large = 9'007'199'254'740'993;
+  Frame frame;
+  frame.index_names = {"row"};
+  frame.index = {ColumnBlock::from_int64({0, 1})};
+  frame.column_names = {"METRICS"};
+  frame.columns = {ColumnBlock::from_strings({"score", "elapsed", "finished"})};
+  frame.data = {ColumnBlock::from_doubles({2.0, std::nan("")}),
+                ColumnBlock::from_durations({large, 0}, {1, 0}),
+                ColumnBlock::from_timestamps({large, 0}, {1, 0})};
+  const auto stacked = frame.stack("METRICS");
+  ASSERT_EQ(1u, stacked.data.size());
+  const auto &values = stacked.data[0];
+  EXPECT_EQ(ColumnType::Object, values.type());
+  EXPECT_EQ(Value(2.0), values.get(0));
+  EXPECT_EQ(Value(Duration{large}), values.get(1));
+  EXPECT_EQ(Value(Timestamp{large}), values.get(2));
+  EXPECT_EQ(3u, values.null_count());
+  auto copy = values;
+  copy.set(1, Duration{-3});
+  EXPECT_EQ(Value(Duration{large}), values.get(1));
+  EXPECT_EQ(Value(Duration{-3}), copy.get(1));
+  Table table;
+  table.add_column("mixed", values);
+  const auto combined = Table::concat({table, table}).column("mixed");
+  EXPECT_EQ(ColumnType::Object, combined.type());
+  EXPECT_EQ(Value(Duration{large}), combined.get(7));
 }
 
 TEST(ColumnBlock, Factorize) {

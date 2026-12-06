@@ -123,8 +123,9 @@ ColumnBlock to_datetime(const ColumnBlock &c, const std::string &name) {
     }
     return ColumnBlock::from_timestamps(std::move(ns), std::move(valid));
   }
+  default:
+    return c.cast(ColumnType::DateTime);
   }
-  return c;
 }
 
 std::vector<std::vector<size_t>> groups_from_codes(const std::vector<size_t> &codes,
@@ -507,7 +508,8 @@ DropNaResult drop_na(const Table &data, const std::vector<std::string> &key_inde
   for (const auto &c : concat(key_index, key_columns)) {
     ColumnBlock col = res.data.column(c);
     if (col.type() == ColumnType::DateTime || col.type() == ColumnType::Duration ||
-        col.null_count() == 0)
+        column_type_is_unsigned(col.type()) || column_type_is_complex(col.type()) ||
+        col.type() == ColumnType::FLOAT8E8M0 || col.null_count() == 0)
       continue;
     if (col.is_numeric()) {
       for (size_t i = 0; i < col.size(); ++i)
@@ -884,6 +886,8 @@ DataCube DataCube::cube_time(bool fill_other_dates, double threshold) const {
     dgr.add_column(k, data_.column(k).take(firsts));
   for (const auto &v : values_) {
     const ColumnBlock &c = data_.column(v);
+    require(!column_type_is_complex(c.type()),
+            "Change detection requires real-valued metrics, not complex column '" + v + "'.");
     std::vector<int64_t> res(groups.size(), 0);
     if (c.is_numeric() || c.type() == ColumnType::Duration) {
       for (size_t g = 0; g < groups.size(); ++g) {
@@ -1044,6 +1048,7 @@ SideBySide DataCube::sbs(
         const ColumnBlock &sj = view_res.data[static_cast<size_t>(cj)];
         const bool duration =
             si.type() == ColumnType::Duration || sj.type() == ColumnType::Duration;
+        const bool complex = column_type_is_complex(si.type()) || column_type_is_complex(sj.type());
         require(!duration ||
                     (si.type() == ColumnType::Duration && sj.type() == ColumnType::Duration),
                 "Metric '" + m + "' has inconsistent types for configurations '" +
@@ -1054,6 +1059,7 @@ SideBySide DataCube::sbs(
         std::vector<double> pi(nr), pj(nr);
         std::vector<int64_t> pi_duration(nr), pj_duration(nr);
         std::vector<uint8_t> pi_valid(nr), pj_valid(nr);
+        std::vector<Value> pi_complex(nr), pj_complex(nr);
         for (size_t r = 0; r < nr; ++r) {
           const bool an = si.is_null(r), bn = sj.is_null(r);
           nn[r] = an && bn;
@@ -1070,6 +1076,14 @@ SideBySide DataCube::sbs(
             pj_duration[r] = !an && !bn ? b : 0;
             pi_valid[r] = !an;
             pj_valid[r] = !bn;
+          } else if (complex) {
+            const auto a = si.get(r), b = sj.get(r);
+            const int comparison = compare_values(a, b);
+            lt[r] = !an && !bn && comparison < 0;
+            eq[r] = !an && !bn && comparison == 0;
+            gt[r] = !an && !bn && comparison > 0;
+            pi_complex[r] = an ? Value{} : bn ? Value(std::complex<double>{}) : a;
+            pj_complex[r] = bn ? Value{} : an ? Value(std::complex<double>{}) : b;
           } else {
             const double a = si.as_double(r), b = sj.as_double(r);
             lt[r] = a < b;
@@ -1094,6 +1108,9 @@ SideBySide DataCube::sbs(
                      ColumnBlock::from_durations(std::move(pi_duration), std::move(pi_valid)));
           add_column(m, n2 + "*(" + n1 + w + n2 + ")",
                      ColumnBlock::from_durations(std::move(pj_duration), std::move(pj_valid)));
+        } else if (complex) {
+          add_column(m, n1 + "*(" + n1 + w + n2 + ")", ColumnBlock::from_values(pi_complex));
+          add_column(m, n2 + "*(" + n1 + w + n2 + ")", ColumnBlock::from_values(pj_complex));
         } else {
           add_column(m, n1 + "*(" + n1 + w + n2 + ")", ColumnBlock::from_doubles(pi));
           add_column(m, n2 + "*(" + n1 + w + n2 + ")", ColumnBlock::from_doubles(pj));
