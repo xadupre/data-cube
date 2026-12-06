@@ -58,6 +58,71 @@ numeric blocks retain their dtype on numeric assignment, rejecting nonintegral o
 out-of-range integer values rather than wrapping. Incompatible numeric and temporal
 types merge into ``Object`` (1003), preserving each scalar's type and precision.
 This keeps stacked mixed-metric side-by-side results usable for arithmetic.
+
+CPU reductions
++++++++++++++++
+
+The standalone CMake target ``data_compute_cpu::data_compute_cpu`` has no
+dependency on the cube, Python or pandas. Its public header,
+``data_compute_cpu/moments.h``, takes a borrowed native-endian ``ColumnView``, an
+optional byte validity mask and a ``Rows`` selection. The caller owns the
+buffers and must keep them alive and supply in-bounds rows. ``cube_core`` owns
+group membership, detects contiguous row ranges and maps the numeric result to
+the existing float64 output of ``mean``, ``var`` and ``std``. It borrows the
+buffer and mask from the selected ``ColumnBlock`` without materializing a list
+of ``Value`` objects. Indexed groups keep their original row order and only
+pack four values at a time on the AVX path. Other dtypes keep their original
+reduction paths.
+
+Both backends ignore NaNs and masked cells (not infinities). The mean uses the
+original ordered ``long double`` accumulation. Unlike the population moments
+used by normalization kernels, this reduction computes variance in a second,
+centered pass and divides by ``n - 1``. Empty groups have a missing mean, and
+groups with fewer than two valid values have missing variance and standard
+deviation. The AVX implementation widens float32 lanes to double, uses a
+split center and accumulates squared deviations in ``long double``. Lanes
+outside the safe double range use scalar widened arithmetic, as do results
+near float64 overflow boundaries. Tests require identical means and compare
+variance within eight double epsilons relative to the scalar reference.
+
+AVX code lives in its own translation unit. Dispatch checks CPU AVX/OSXSAVE
+and XMM/YMM OS state before calling it; unsupported platforms and groups with
+fewer than four selected rows use the scalar reference.
+
+To build and test the kernels independently:
+
+.. code-block:: bash
+
+    cmake -S data_compute_cpu -B build/cpu -DCMAKE_BUILD_TYPE=Release
+    cmake --build build/cpu --parallel
+    ctest --test-dir build/cpu -V
+    ./build/cpu/test_data_compute_cpu --require-avx  # On a compatible x86 machine
+
+Use a separate build directory with ``-DDATA_COMPUTE_CPU_ENABLE_AVX=OFF`` to
+test an automatic scalar-only build.
+
+Grouped benchmark
+~~~~~~~~~~~~~~~~~
+
+``examples/benchmark_moments`` benchmarks ``Frame::group_by_index_level``
+from grouping and sorting an existing frame through construction of the
+result frame. Timings include row selection and indexed loads; fixture
+construction is outside the timed region. The program prints the median of
+seven runs, the selected backend and a checksum for each case. It can build
+against both the old and new installed packages. Build and install each
+revision with ``-DDATA_CUBE_BUILD_PYTHON=OFF -DCMAKE_BUILD_TYPE=Release``,
+then configure the *same* example sources separately against each prefix:
+
+.. code-block:: bash
+
+    cmake -S examples/benchmark_moments -B build/bench-old \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/path/to/old/install
+    cmake -S examples/benchmark_moments -B build/bench-new \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/path/to/new/install
+    cmake --build build/bench-old --parallel
+    cmake --build build/bench-new --parallel
+    ./build/bench-old/benchmark_moments
+    ./build/bench-new/benchmark_moments
 ``Object`` stores C++ scalar variants, not Python objects.
 Masked integer formats other than legacy int64, and masked float4/6 arrays
 without NaN, export as object arrays. Int64 retains its existing float64 export

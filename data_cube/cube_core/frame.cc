@@ -3,6 +3,7 @@
  * @brief Implementation of Frame.
  */
 #include "cube_core/frame.h"
+#include "data_compute_cpu/moments.h"
 
 #include <algorithm>
 #include <array>
@@ -624,6 +625,33 @@ Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
                 const std::string &aggregation) {
   if (aggregation == "size")
     return static_cast<int64_t>(rows.size());
+  if ((column.type() == ColumnType::Float64 || column.type() == ColumnType::FLOAT) &&
+      column.num_columns() == 1 &&
+      (aggregation == "mean" || aggregation == "var" || aggregation == "std")) {
+    const size_t first = rows.empty() ? 0 : rows.front();
+    bool contiguous = true;
+    for (size_t i = 0; i < rows.size(); ++i) {
+      if (rows[i] >= column.num_rows())
+        throw std::out_of_range("ColumnBlock: row or column index out of range.");
+      contiguous = contiguous && rows[i] >= first && rows[i] - first == i;
+    }
+    const auto selection = contiguous ? data_compute_cpu::Rows::contiguous(first, rows.size())
+                                      : data_compute_cpu::Rows::indexed(rows);
+    const bool variance = aggregation != "mean";
+    const auto result =
+        column.type() == ColumnType::Float64
+            ? data_compute_cpu::moments(
+                  data_compute_cpu::ColumnView<double>::from_values(column.doubles()), selection,
+                  variance)
+            : data_compute_cpu::moments(
+                  data_compute_cpu::ColumnView<float>{std::as_bytes(column.numeric_storage()),
+                                                      column.valid()},
+                  selection, variance);
+    if (!variance)
+      return static_cast<double>(result.mean);
+    return static_cast<double>(aggregation == "var" ? result.sample_variance
+                                                    : std::sqrt(result.sample_variance));
+  }
   std::vector<size_t> valid;
   valid.reserve(rows.size());
   for (size_t r : rows)
