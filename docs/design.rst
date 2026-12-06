@@ -58,6 +58,36 @@ numeric blocks retain their dtype on numeric assignment, rejecting nonintegral o
 out-of-range integer values rather than wrapping. Incompatible numeric and temporal
 types merge into ``Object`` (1003), preserving each scalar's type and precision.
 This keeps stacked mixed-metric side-by-side results usable for arithmetic.
+``Object`` stores C++ scalar variants, not Python objects.
+Masked integer formats other than legacy int64, and masked float4/6 arrays
+without NaN, export as object arrays. Int64 retains its existing float64 export
+when missing values are present. Valid temporal values using NumPy's
+reserved NaT count are rejected, including inside heterogeneous blocks.
+
+A :cpp:class:`data_cube::Table` holds one or more blocks per type. Adding a block
+shares its storage instead of copying its values. A separate index preserves
+logical column order for positional access, selection, concatenation and display.
+Replacing a column keeps its logical position even if its type changes.
+``Table::blocks(type)`` exposes the physical blocks; their order is independent
+of the logical order. ``Table::consolidate()`` explicitly merges blocks of each
+type into a single contiguous block; an overload merges only one type.
+``Table::column`` returns a single-column snapshot sharing storage until modified.
+Modifying the snapshot does not change the table; replace it with
+``Table::add_column`` or ``Table::add_block``.
+A :cpp:class:`data_cube::Frame` is the equivalent of a :class:`pandas.DataFrame`
+with a :class:`pandas.MultiIndex` on both axes, every level is stored as a column.
+The cube uses the timestamp type for its time level. Temporal ``min``, ``max``,
+``first``, ``last``, ``mean`` and ``median`` retain the input type; ``std``
+returns a duration. Fractional nanoseconds are truncated toward zero.
+``sum`` is defined for durations (zero for an empty group), not timestamps.
+``count``, ``size`` and ``nunique`` return integer counts as with other types.
+Numeric selections (``min``, ``max``, ``first``, ``last``) preserve the input type,
+including empty groups. Other numeric reductions accumulate in widened types:
+integer sums return int64 or uint64 with overflow checks; real and complex
+reductions return float64 and complex128 respectively. Complex ordering is
+lexicographic (real component, then imaginary component), and complex variance
+and standard deviation return real values using squared magnitudes.
+Change detection requires real-valued metrics and rejects complex inputs.
 
 CPU reductions
 +++++++++++++++
@@ -123,36 +153,62 @@ then configure the *same* example sources separately against each prefix:
     cmake --build build/bench-new --parallel
     ./build/bench-old/benchmark_moments
     ./build/bench-new/benchmark_moments
-``Object`` stores C++ scalar variants, not Python objects.
-Masked integer formats other than legacy int64, and masked float4/6 arrays
-without NaN, export as object arrays. Int64 retains its existing float64 export
-when missing values are present. Valid temporal values using NumPy's
-reserved NaT count are rejected, including inside heterogeneous blocks.
 
-A :cpp:class:`data_cube::Table` holds one or more blocks per type. Adding a block
-shares its storage instead of copying its values. A separate index preserves
-logical column order for positional access, selection, concatenation and display.
-Replacing a column keeps its logical position even if its type changes.
-``Table::blocks(type)`` exposes the physical blocks; their order is independent
-of the logical order. ``Table::consolidate()`` explicitly merges blocks of each
-type into a single contiguous block; an overload merges only one type.
-``Table::column`` returns a single-column snapshot sharing storage until modified.
-Modifying the snapshot does not change the table; replace it with
-``Table::add_column`` or ``Table::add_block``.
-A :cpp:class:`data_cube::Frame` is the equivalent of a :class:`pandas.DataFrame`
-with a :class:`pandas.MultiIndex` on both axes, every level is stored as a column.
-The cube uses the timestamp type for its time level. Temporal ``min``, ``max``,
-``first``, ``last``, ``mean`` and ``median`` retain the input type; ``std``
-returns a duration. Fractional nanoseconds are truncated toward zero.
-``sum`` is defined for durations (zero for an empty group), not timestamps.
-``count``, ``size`` and ``nunique`` return integer counts as with other types.
-Numeric selections (``min``, ``max``, ``first``, ``last``) preserve the input type,
-including empty groups. Other numeric reductions accumulate in widened types:
-integer sums return int64 or uint64 with overflow checks; real and complex
-reductions return float64 and complex128 respectively. Complex ordering is
-lexicographic (real component, then imaginary component), and complex variance
-and standard deviation return real values using squared magnitudes.
-Change detection requires real-valued metrics and rejects complex inputs.
+Example results (AMD EPYC 7763, GCC 13.3, Release; baseline ``8f89405``).
+The scalar column uses the new library built with AVX disabled.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Input
+     - Groups × rows
+     - Legacy (ms)
+     - AVX (ms)
+     - Scalar (ms)
+   * - float32 contiguous
+     - 256 × 8
+     - 1.027
+     - 0.597
+     - 0.592
+   * - float32 contiguous
+     - 32 × 8192
+     - 137.604
+     - 83.871
+     - 81.619
+   * - float64 contiguous
+     - 256 × 8
+     - 0.768
+     - 0.544
+     - 0.521
+   * - float64 contiguous
+     - 32 × 8192
+     - 104.987
+     - 85.710
+     - 83.020
+   * - float32 indexed
+     - 256 × 8
+     - 1.112
+     - 0.636
+     - 0.646
+   * - float32 indexed
+     - 32 × 8192
+     - 184.916
+     - 131.861
+     - 131.288
+   * - float64 indexed
+     - 256 × 8
+     - 0.863
+     - 0.649
+     - 0.634
+   * - float64 indexed
+     - 32 × 8192
+     - 152.630
+     - 133.734
+     - 129.814
+
+The printed checksums matched in all cases. Both new paths improved on the
+legacy pipeline in this run, but the timings do not show a consistent gain
+from AVX over the new scalar path.
 
 Loading
 +++++++
