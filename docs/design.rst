@@ -109,11 +109,13 @@ original ordered ``long double`` accumulation. Unlike the population moments
 used by normalization kernels, this reduction computes variance in a second,
 centered pass and divides by ``n - 1``. Empty groups have a missing mean, and
 groups with fewer than two valid values have missing variance and standard
-deviation. The AVX implementation widens float32 lanes to double, uses a
-split center and accumulates squared deviations in ``long double``. Lanes
-outside the safe double range use scalar widened arithmetic, as do results
-near float64 overflow boundaries. Tests require identical means and compare
-variance within eight double epsilons relative to the scalar reference.
+deviation. The AVX implementation widens float32 lanes to double. On targets
+with wider ``long double``, it vectorizes exact leading subtractions, applies
+the residual center in ``long double``, and keeps squares and their ordered
+sum wide. Lanes whose subtraction would lose precision use the scalar path.
+On targets where ``long double`` is already double, AVX also squares the
+deviations. Tests require exact agreement with the scalar reference for both
+moments, including on an input sensitive to repeated rounding ties.
 
 AVX code lives in its own translation unit. Dispatch checks CPU AVX/OSXSAVE
 and XMM/YMM OS state before calling it; unsupported platforms and groups with
@@ -167,44 +169,44 @@ The scalar column uses the new library built with AVX disabled.
      - Scalar (ms)
    * - float32 contiguous
      - 256 × 8
-     - 1.027
-     - 0.597
-     - 0.592
+     - 1.022
+     - 0.538
+     - 0.522
    * - float32 contiguous
      - 32 × 8192
-     - 137.604
-     - 83.871
-     - 81.619
+     - 136.687
+     - 81.130
+     - 81.138
    * - float64 contiguous
      - 256 × 8
-     - 0.768
-     - 0.544
-     - 0.521
+     - 0.765
+     - 0.536
+     - 0.523
    * - float64 contiguous
      - 32 × 8192
-     - 104.987
-     - 85.710
-     - 83.020
+     - 106.404
+     - 81.207
+     - 81.117
    * - float32 indexed
      - 256 × 8
-     - 1.112
-     - 0.636
-     - 0.646
-   * - float32 indexed
-     - 32 × 8192
-     - 184.916
-     - 131.861
-     - 131.288
-   * - float64 indexed
-     - 256 × 8
-     - 0.863
-     - 0.649
+     - 1.123
      - 0.634
+     - 0.622
+   * - float32 indexed
+     - 32 × 8192
+     - 181.751
+     - 127.017
+     - 127.849
+   * - float64 indexed
+     - 256 × 8
+     - 0.871
+     - 0.632
+     - 0.618
    * - float64 indexed
      - 32 × 8192
-     - 152.630
-     - 133.734
-     - 129.814
+     - 151.598
+     - 126.519
+     - 126.112
 
 The printed checksums matched in all cases. Both new paths improved on the
 legacy pipeline in this run, but the timings do not show a consistent gain

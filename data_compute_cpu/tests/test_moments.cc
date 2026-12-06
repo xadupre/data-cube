@@ -6,6 +6,7 @@
 #include <iostream>
 #include <limits>
 #include <string_view>
+#include <vector>
 
 using namespace data_compute_cpu;
 
@@ -30,9 +31,8 @@ template <typename Float> Moments compare(ColumnView<Float> column, Rows rows) {
   require(selected.backend == moments_backend(rows.size()), "automatic dispatch");
   require(selected.count == scalar.count && equal(selected.mean, scalar.mean),
           "count and ordered wide mean must match exactly");
-  constexpr auto tolerance = 8 * std::numeric_limits<double>::epsilon();
-  require(equal(selected.sample_variance, scalar.sample_variance, tolerance),
-          "sample variance must match within 8 double epsilons relative");
+  require(equal(selected.sample_variance, scalar.sample_variance),
+          "ordered wide sample variance must match exactly");
   const auto only_mean = moments(column, rows, false);
   require(only_mean.count == selected.count && equal(only_mean.mean, selected.mean) &&
               std::isnan(only_mean.sample_variance),
@@ -81,4 +81,11 @@ int main(int argc, char **argv) {
   std::cout << "Automatic backend: " << (backend == Backend::Avx ? "AVX" : "scalar") << '\n';
   test<float>();
   test<double>();
+  // Double-rounded centered squares of 1 land on the wrong side of a tie
+  // when added repeatedly to the much larger accumulated sum.
+  std::vector<double> ties{0x1p32, -0x1p31, -0x1p31};
+  ties.insert(ties.end(), 65536, 1);
+  ties.push_back(-65536);
+  ties.push_back(-65541 * 0x1p-55);
+  compare(ColumnView<double>::from_values(ties), Rows::contiguous(0, ties.size()));
 }

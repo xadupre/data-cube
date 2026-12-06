@@ -20,9 +20,6 @@ if(DATA_COMPUTE_CPU_ENABLE_AVX AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|MSVC
   target_sources(data_compute_cpu PRIVATE src/moments_avx.cc)
   target_compile_definitions(data_compute_cpu PRIVATE DATA_COMPUTE_CPU_ENABLE_AVX)
   set_source_files_properties(src/moments_avx.cc PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
-  if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(X86|x64)$")
-    set_source_files_properties(src/moments_avx.cc PROPERTIES COMPILE_OPTIONS "/arch:AVX")
-  endif()
 endif()
 
 if(DATA_COMPUTE_CPU_BUILD_TESTS OR DATA_CUBE_BUILD_TESTS)

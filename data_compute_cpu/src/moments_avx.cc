@@ -4,7 +4,10 @@
 
 #include <immintrin.h>
 
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(__clang__)
+// MSVC emits the explicit intrinsics without /arch:AVX. Keep baseline codegen
+// for shared inline helpers that the linker may also use in the scalar path.
+#pragma warning(disable : 4752)
 #define AVX_TARGET
 #define AVX_ENTRY __declspec(noinline)
 #else
@@ -70,46 +73,53 @@ AVX_TARGET Moments reduce_avx(ColumnView<Float> column, Rows rows, bool variance
         scalar_squares(column, rows, result.mean) / static_cast<long double>(result.count - 1);
     return result;
   }
-  // Splitting the center preserves the fractional mean at large offsets. When x is
-  // close to center, the first subtraction is exact (Sterbenz's lemma).
-  const auto remainder = static_cast<double>(result.mean - center);
+  // The high-part subtraction is exact for same-sign values within a factor
+  // of two (Sterbenz's lemma). Apply the remaining offset in the original precision.
+  constexpr bool wide =
+      std::numeric_limits<long double>::digits > std::numeric_limits<double>::digits;
+  constexpr auto max_double = std::numeric_limits<double>::max();
+  const auto remainder = result.mean - center;
   const auto hi = _mm256_set1_pd(center);
-  const auto lo = _mm256_set1_pd(remainder);
-  const auto sign = _mm256_set1_pd(-0.0);
-  const auto minimum = _mm256_set1_pd(0x1p-500);
-  const auto maximum = _mm256_set1_pd(0x1p500);
+  const auto twice = std::abs(center) <= max_double / 2 ? center * 2
+                     : center < 0                       ? -max_double
+                                                        : max_double;
+  const auto lower = _mm256_set1_pd(center < 0 ? twice : center / 2);
+  const auto upper = _mm256_set1_pd(center < 0 ? center / 2 : twice);
   long double squared = 0;
   for (size_t i = 0; i < end; i += lanes) {
     const auto values = load(column, rows, i);
-    const auto delta = _mm256_sub_pd(_mm256_sub_pd(values, hi), lo);
-    const auto magnitude = _mm256_andnot_pd(sign, delta);
-    const auto safe = _mm256_and_pd(_mm256_cmp_pd(magnitude, minimum, _CMP_GE_OQ),
-                                    _mm256_cmp_pd(magnitude, maximum, _CMP_LE_OQ));
-    // Bounds keep the double product normal and finite; wide arithmetic handles the rest.
-    const int vectorized = _mm256_movemask_pd(safe);
     const int present = _mm256_movemask_pd(_mm256_cmp_pd(values, values, _CMP_ORD_Q));
-    const auto bounded = _mm256_and_pd(delta, safe);
-    double squares[lanes], cells[lanes];
-    _mm256_storeu_pd(squares, _mm256_mul_pd(bounded, bounded));
-    _mm256_storeu_pd(cells, values);
-    for (size_t j = 0; j < lanes; ++j) {
-      if (present & (1 << j))
-        squared += vectorized & (1 << j) ? squares[j] : centered_square(cells[j], result.mean);
+    if constexpr (!wide) {
+      const auto delta = _mm256_sub_pd(values, hi);
+      double squares[lanes];
+      _mm256_storeu_pd(squares, _mm256_mul_pd(delta, delta));
+      for (size_t j = 0; j < lanes; ++j)
+        if (present & (1 << j))
+          squared += squares[j];
+    } else {
+      const auto within = _mm256_and_pd(_mm256_cmp_pd(values, lower, _CMP_GE_OQ),
+                                        _mm256_cmp_pd(values, upper, _CMP_LE_OQ));
+      const auto exact = center == 0 ? present : _mm256_movemask_pd(within);
+      // Keep the square and the ordered sum wide; even a small error in one
+      // square can repeatedly change the rounding of a much larger running sum.
+      double deltas[lanes], cells[lanes];
+      _mm256_storeu_pd(deltas,
+                       _mm256_sub_pd(center == 0 ? values : _mm256_and_pd(values, within), hi));
+      _mm256_storeu_pd(cells, values);
+      for (size_t j = 0; j < lanes; ++j) {
+        if (!(present & (1 << j)))
+          continue;
+        if (exact & (1 << j)) {
+          const auto delta = static_cast<long double>(deltas[j]) - remainder;
+          squared += delta * delta;
+        } else {
+          squared += centered_square(cells[j], result.mean);
+        }
+      }
     }
   }
   const auto divisor = static_cast<long double>(result.count - 1);
   result.sample_variance = scalar_squares(column, rows, result.mean, end, squared) / divisor;
-  if constexpr (std::numeric_limits<long double>::max_exponent >
-                std::numeric_limits<double>::max_exponent) {
-    // Close to a double overflow boundary, keep the original final rounding for var/std.
-    constexpr auto limit = static_cast<long double>(std::numeric_limits<double>::max());
-    constexpr auto margin = 16 * std::numeric_limits<double>::epsilon();
-    const auto near = [v = result.sample_variance](long double boundary) {
-      return v >= boundary * (1 - margin) && v <= boundary * (1 + margin);
-    };
-    if (near(limit) || near(limit * limit))
-      result.sample_variance = scalar_squares(column, rows, result.mean) / divisor;
-  }
   return result;
 }
 
