@@ -54,6 +54,18 @@
     },
     {
       "type": "library",
+      "name": "ml-dtypes",
+      "bom-ref": "ml-dtypes",
+      "purl": "pkg:pypi/ml-dtypes",
+      "description": "Extended ONNX numeric dtypes for NumPy conversions",
+      "scope": "required",
+      "externalReferences": [
+        {"type": "vcs", "url": "https://github.com/jax-ml/ml_dtypes.git"}
+      ],
+      "licenses": [{"license": {"id": "Apache-2.0"}}]
+    },
+    {
+      "type": "library",
       "name": "openpyxl",
       "bom-ref": "openpyxl",
       "purl": "pkg:pypi/openpyxl",
@@ -78,11 +90,12 @@
   "dependencies": [
     {
       "ref": "data-cube",
-      "dependsOn": ["nanobind", "numpy", "pandas", "openpyxl", "googletest"]
+      "dependsOn": ["nanobind", "numpy", "pandas", "ml-dtypes", "openpyxl", "googletest"]
     },
     {"ref": "nanobind"},
     {"ref": "numpy"},
     {"ref": "pandas"},
+    {"ref": "ml-dtypes"},
     {"ref": "openpyxl"},
     {"ref": "googletest"}
   ]

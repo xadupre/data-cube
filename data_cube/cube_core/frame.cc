@@ -5,7 +5,10 @@
 #include "cube_core/frame.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <sstream>
@@ -15,6 +18,215 @@
 namespace data_cube {
 
 namespace {
+
+// Return the quotient and remainder of the sum without overflowing int64_t.
+// Each addend is split by the group size, so the running quotient fits.
+std::pair<int64_t, int64_t> temporal_divmod(const ColumnBlock &column, const size_t *rows,
+                                            size_t size) {
+  const auto n = static_cast<int64_t>(size);
+  int64_t q = 0, r = 0;
+  for (size_t i = 0; i < size; ++i) {
+    const int64_t ns = column.int_at(rows[i]);
+    q += ns / n;
+    const int64_t rem = ns % n;
+    if (rem > 0 && r >= n - rem) {
+      ++q;
+      r -= n - rem;
+    } else if (rem < 0 && r <= -n - rem) {
+      --q;
+      r += n + rem;
+    } else {
+      r += rem;
+    }
+  }
+  // Normalize to truncation toward zero, even when the inputs have mixed signs.
+  if (q < 0 && r > 0) {
+    ++q;
+    r -= n;
+  } else if (q > 0 && r < 0) {
+    --q;
+    r += n;
+  }
+  return {q, r};
+}
+
+template <typename Get> std::pair<int64_t, int64_t> integer_divmod(size_t size, Get get) {
+  if (size > static_cast<size_t>(std::numeric_limits<int64_t>::max()))
+    throw std::overflow_error("Integer group is too large to sum.");
+  const auto n = static_cast<int64_t>(size);
+  int64_t q = 0, r = 0;
+  for (size_t i = 0; i < size; ++i) {
+    const int64_t value = get(i);
+    q += value / n;
+    const int64_t rem = value % n;
+    if (rem > 0 && r >= n - rem) {
+      ++q;
+      r -= n - rem;
+    } else if (rem < 0 && r <= -n - rem) {
+      --q;
+      r += n + rem;
+    } else {
+      r += rem;
+    }
+  }
+  if (q < 0 && r > 0) {
+    ++q;
+    r -= n;
+  } else if (q > 0 && r < 0) {
+    --q;
+    r += n;
+  }
+  return {q, r};
+}
+
+int64_t checked_integer_sum(const ColumnBlock &column, const std::vector<size_t> &rows) {
+  if (rows.empty())
+    return 0;
+  const auto [q, r] = integer_divmod(rows.size(), [&](size_t i) {
+    const Value value = column.get(rows[i]);
+    return std::holds_alternative<bool>(value) ? static_cast<int64_t>(std::get<bool>(value))
+                                               : std::get<int64_t>(value);
+  });
+  const auto n = static_cast<int64_t>(rows.size());
+  if (q > (std::numeric_limits<int64_t>::max() - std::max(r, int64_t{0})) / n ||
+      q < (std::numeric_limits<int64_t>::min() - std::min(r, int64_t{0})) / n)
+    throw std::overflow_error("Integer sum exceeds the int64 range.");
+  return q * n + r;
+}
+
+// Exact temporal variance numerators and integer boundaries can require 256 bits.
+struct UInt256 {
+  std::array<uint32_t, 8> words{};
+};
+
+UInt256 uint256(uint64_t value) {
+  UInt256 result;
+  result.words[0] = static_cast<uint32_t>(value);
+  result.words[1] = static_cast<uint32_t>(value >> 32);
+  return result;
+}
+
+UInt256 add(const UInt256 &a, const UInt256 &b) {
+  UInt256 result;
+  uint64_t carry = 0;
+  for (size_t i = 0; i < result.words.size(); ++i) {
+    const uint64_t sum = static_cast<uint64_t>(a.words[i]) + b.words[i] + carry;
+    result.words[i] = static_cast<uint32_t>(sum);
+    carry = sum >> 32;
+  }
+  return result;
+}
+
+UInt256 subtract(const UInt256 &a, const UInt256 &b) {
+  UInt256 result;
+  uint64_t borrow = 0;
+  for (size_t i = 0; i < result.words.size(); ++i) {
+    const uint64_t subtrahend = static_cast<uint64_t>(b.words[i]) + borrow;
+    result.words[i] = static_cast<uint32_t>(static_cast<uint64_t>(a.words[i]) - subtrahend);
+    borrow = static_cast<uint64_t>(a.words[i]) < subtrahend;
+  }
+  return result;
+}
+
+UInt256 multiply(const UInt256 &a, const UInt256 &b) {
+  UInt256 result;
+  for (size_t i = 0; i < result.words.size(); ++i) {
+    uint64_t carry = 0;
+    for (size_t j = 0; i + j < result.words.size(); ++j) {
+      const uint64_t product =
+          static_cast<uint64_t>(a.words[i]) * b.words[j] + result.words[i + j] + carry;
+      result.words[i + j] = static_cast<uint32_t>(product);
+      carry = product >> 32;
+    }
+  }
+  return result;
+}
+
+bool less_equal(const UInt256 &a, const UInt256 &b) {
+  for (size_t i = a.words.size(); i-- > 0;) {
+    if (a.words[i] != b.words[i])
+      return a.words[i] < b.words[i];
+  }
+  return true;
+}
+
+int64_t exact_temporal_std(const ColumnBlock &column, const std::vector<size_t> &valid) {
+  UInt256 positive_sum, negative_sum, sum_squares;
+  const int64_t origin = column.int_at(valid.front());
+  for (size_t row : valid) {
+    const int64_t value = column.int_at(row);
+    const uint64_t magnitude = value >= origin
+                                   ? static_cast<uint64_t>(value) - static_cast<uint64_t>(origin)
+                                   : static_cast<uint64_t>(origin) - static_cast<uint64_t>(value);
+    if (value >= origin)
+      positive_sum = add(positive_sum, uint256(magnitude));
+    else
+      negative_sum = add(negative_sum, uint256(magnitude));
+    sum_squares = add(sum_squares, multiply(uint256(magnitude), uint256(magnitude)));
+  }
+
+  const UInt256 absolute_sum = less_equal(positive_sum, negative_sum)
+                                   ? subtract(negative_sum, positive_sum)
+                                   : subtract(positive_sum, negative_sum);
+  const uint64_t n = static_cast<uint64_t>(valid.size());
+  const UInt256 denominator = multiply(uint256(n), uint256(n - 1));
+  const UInt256 numerator =
+      subtract(multiply(uint256(n), sum_squares), multiply(absolute_sum, absolute_sum));
+  const auto reaches_boundary = [&](uint64_t candidate) {
+    const UInt256 squared = multiply(uint256(candidate), uint256(candidate));
+    return less_equal(multiply(squared, denominator), numerator);
+  };
+  uint64_t low = 0, high = std::numeric_limits<uint64_t>::max();
+  while (low < high) {
+    const uint64_t mid = low + (high - low) / 2 + 1;
+    if (reaches_boundary(mid))
+      low = mid;
+    else
+      high = mid - 1;
+  }
+  if (low >= (uint64_t{1} << 63))
+    throw std::overflow_error("Temporal standard deviation exceeds the nanosecond range.");
+  return static_cast<int64_t>(low);
+}
+
+Value temporal_aggregate(const ColumnBlock &column, std::vector<size_t> &valid,
+                         const std::string &aggregation) {
+  const bool timestamp = column.type() == ColumnType::DateTime;
+  const auto temporal = [timestamp](int64_t ns) -> Value {
+    if (timestamp)
+      return Timestamp{ns};
+    return Duration{ns};
+  };
+  if (aggregation == "sum" && !timestamp) {
+    if (valid.empty())
+      return Duration{};
+    const auto [q, r] = temporal_divmod(column, valid.data(), valid.size());
+    const auto n = static_cast<int64_t>(valid.size());
+    if (q > (std::numeric_limits<int64_t>::max() - std::max(r, int64_t{0})) / n ||
+        q < (std::numeric_limits<int64_t>::min() - std::min(r, int64_t{0})) / n)
+      throw std::overflow_error("Duration sum exceeds the nanosecond range.");
+    return Duration{q * n + r};
+  }
+  if (aggregation == "mean")
+    return valid.empty() ? Value{}
+                         : temporal(temporal_divmod(column, valid.data(), valid.size()).first);
+  if (aggregation == "median") {
+    if (valid.empty())
+      return {};
+    std::sort(valid.begin(), valid.end(),
+              [&](size_t a, size_t b) { return column.int_at(a) < column.int_at(b); });
+    const size_t mid = valid.size() / 2;
+    return valid.size() % 2 ? column.get(valid[mid])
+                            : temporal(temporal_divmod(column, valid.data() + mid - 1, 2).first);
+  }
+  if (aggregation == "std") {
+    if (valid.size() < 2)
+      return {};
+    return Duration{exact_temporal_std(column, valid)};
+  }
+  throw std::invalid_argument("Aggregation '" + aggregation + "' is not supported for " +
+                              column_type_name(column.type()) + " columns.");
+}
 
 struct TupleLess {
   bool operator()(const std::vector<Value> &a, const std::vector<Value> &b) const {
@@ -52,6 +264,12 @@ ColumnType merged_type(const std::vector<const ColumnBlock *> &columns) {
       continue;
     type = first ? c->type() : ColumnBlock::common_type(type, c->type());
     first = false;
+  }
+  if (first && !columns.empty()) {
+    const ColumnType declared = columns.front()->type();
+    if (std::all_of(columns.begin(), columns.end(),
+                    [declared](const ColumnBlock *c) { return c->type() == declared; }))
+      return declared;
   }
   return type;
 }
@@ -345,12 +563,8 @@ Frame Frame::group_by_index_level(const std::string &level,
   res.index.push_back(key.take(firsts));
   res.column_names = column_names;
   res.columns = columns;
-  for (size_t c = 0; c < data.size(); ++c) {
-    std::vector<Value> values;
-    for (const auto &g : groups)
-      values.push_back(aggregate(data[c], g, aggregations[c]));
-    res.data.push_back(ColumnBlock::from_values(values));
-  }
+  for (size_t c = 0; c < data.size(); ++c)
+    res.data.push_back(aggregate_groups(data[c], groups, aggregations[c]));
   return res;
 }
 
@@ -437,20 +651,65 @@ Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
     }
     return column.get(best);
   }
+  if (column.type() == ColumnType::DateTime || column.type() == ColumnType::Duration)
+    return temporal_aggregate(column, valid, aggregation);
+  if (column.is_numeric()) {
+    if (aggregation == "sum" && column_type_is_integer(column.type())) {
+      if (column_type_is_unsigned(column.type()) && column.type() != ColumnType::BOOL) {
+        uint64_t sum = 0;
+        for (size_t r : valid) {
+          const auto value = column.get(r);
+          const auto integer = std::get<uint64_t>(value);
+          if (integer > std::numeric_limits<uint64_t>::max() - sum)
+            throw std::overflow_error("Unsigned integer sum exceeds the uint64 range.");
+          sum += integer;
+        }
+        return sum;
+      }
+      return checked_integer_sum(column, valid);
+    }
+    if (aggregation == "sum" || aggregation == "mean" || aggregation == "std" ||
+        aggregation == "var" || aggregation == "median") {
+      const bool complex = column_type_is_complex(column.type());
+      std::complex<long double> sum{};
+      if (aggregation == "sum") {
+        for (size_t r : valid)
+          sum += value_as_complex(column.get(r));
+        return complex ? Value(std::complex<double>(sum)) : Value(static_cast<double>(sum.real()));
+      }
+      std::vector<std::complex<long double>> values;
+      values.reserve(valid.size());
+      for (size_t r : valid) {
+        values.push_back(value_as_complex(column.get(r)));
+        sum += values.back();
+      }
+      const auto scalar = [complex](std::complex<long double> v) -> Value {
+        return complex ? Value(std::complex<double>(v)) : Value(static_cast<double>(v.real()));
+      };
+      if (values.empty())
+        return scalar({std::numeric_limits<long double>::quiet_NaN(), 0});
+      if (aggregation == "mean")
+        return scalar(sum / static_cast<long double>(values.size()));
+      if (aggregation == "median") {
+        std::sort(values.begin(), values.end(), [](const auto &a, const auto &b) {
+          return a.real() != b.real() ? a.real() < b.real() : a.imag() < b.imag();
+        });
+        const size_t mid = values.size() / 2;
+        return scalar(values.size() % 2 ? values[mid]
+                                        : values[mid - 1] / 2.0L + values[mid] / 2.0L);
+      }
+      if (values.size() < 2)
+        return std::nan("");
+      const auto mean = sum / static_cast<long double>(values.size());
+      long double squared = 0;
+      for (const auto &v : values)
+        squared += std::norm(v - mean);
+      const auto variance = squared / static_cast<long double>(values.size() - 1);
+      return static_cast<double>(aggregation == "var" ? variance : std::sqrt(variance));
+    }
+  }
   if (aggregation == "sum") {
     switch (column.type()) {
-    case ColumnType::Int64: {
-      int64_t s = 0;
-      for (size_t r : valid)
-        s += column.int_at(r);
-      return s;
-    }
-    case ColumnType::Float64: {
-      double s = 0;
-      for (size_t r : valid)
-        s += column.double_at(r);
-      return s;
-    }
     case ColumnType::String: {
       std::string s;
       for (size_t r : valid)
@@ -458,40 +717,39 @@ Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
       return s;
     }
     default:
-      throw std::invalid_argument("Aggregation 'sum' is not supported for timestamps.");
+      throw std::invalid_argument("Invalid column type for aggregation 'sum'.");
     }
   }
   if (!column.is_numeric())
     throw std::invalid_argument("Aggregation '" + aggregation +
                                 "' is only supported for numerical columns.");
-  std::vector<double> x;
-  x.reserve(valid.size());
-  for (size_t r : valid)
-    x.push_back(column.as_double(r));
-  const double nan = std::nan("");
-  if (aggregation == "mean") {
-    if (x.empty())
-      return nan;
-    return std::accumulate(x.begin(), x.end(), 0.0) / static_cast<double>(x.size());
-  }
-  if (aggregation == "median") {
-    if (x.empty())
-      return nan;
-    std::sort(x.begin(), x.end());
-    const size_t n = x.size();
-    return n % 2 == 1 ? x[n / 2] : (x[n / 2 - 1] + x[n / 2]) / 2;
-  }
-  if (aggregation == "std" || aggregation == "var") {
-    if (x.size() < 2)
-      return nan;
-    const double m = std::accumulate(x.begin(), x.end(), 0.0) / static_cast<double>(x.size());
-    double s = 0;
-    for (double v : x)
-      s += (v - m) * (v - m);
-    const double var = s / static_cast<double>(x.size() - 1);
-    return aggregation == "var" ? var : std::sqrt(var);
-  }
   throw std::invalid_argument("Unsupported aggregation '" + aggregation + "'.");
+}
+
+ColumnBlock aggregate_groups(const ColumnBlock &column,
+                             const std::vector<std::vector<size_t>> &groups,
+                             const std::string &aggregation) {
+  if (column.is_numeric() && (aggregation == "first" || aggregation == "last" ||
+                              aggregation == "min" || aggregation == "max")) {
+    ColumnBlock result(column.type());
+    for (const auto &group : groups)
+      result.push_back(aggregate(column, group, aggregation));
+    return result;
+  }
+  if ((column.type() == ColumnType::DateTime || column.type() == ColumnType::Duration) &&
+      (aggregation == "first" || aggregation == "last" || aggregation == "min" ||
+       aggregation == "max" || aggregation == "mean" || aggregation == "median" ||
+       aggregation == "std" || (aggregation == "sum" && column.type() == ColumnType::Duration))) {
+    ColumnBlock result(aggregation == "std" ? ColumnType::Duration : column.type());
+    for (const auto &group : groups)
+      result.push_back(aggregate(column, group, aggregation));
+    return result;
+  }
+  std::vector<Value> values;
+  values.reserve(groups.size());
+  for (const auto &group : groups)
+    values.push_back(aggregate(column, group, aggregation));
+  return ColumnBlock::from_values(values);
 }
 
 } // namespace data_cube

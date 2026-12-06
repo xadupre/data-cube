@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "cube_core/numeric_type.h"
 #include "cube_core/value.h"
 
 namespace data_cube {
@@ -18,8 +19,9 @@ namespace data_cube {
 /**
  * A homogeneous block of columns stored column-major. Values for column c begin
  * at c * num_rows(); validity masks use the same layout. Float64 uses NaN for
- * missing values, String uses dictionary code -1, and Int64 and DateTime use
- * a validity mask.
+ * missing values, String uses dictionary code -1, and Int64, DateTime, and
+ * Duration use a validity mask. Other numeric formats use native-endian byte
+ * storage and a validity mask; NaN is also missing. Object stores scalar variants.
  *
  * A single-column block can be used as an individual column. Copies and
  * column() slices share storage until modified, then detach on write.
@@ -39,8 +41,13 @@ public:
   static ColumnBlock from_strings(std::vector<std::string> values, std::vector<uint8_t> valid = {});
   /// Creates a single-column timestamp block (nanoseconds).
   static ColumnBlock from_timestamps(std::vector<int64_t> ns, std::vector<uint8_t> valid = {});
+  /// Creates a single-column duration block (nanoseconds).
+  static ColumnBlock from_durations(std::vector<int64_t> ns, std::vector<uint8_t> valid = {});
   /// Creates a single-column block, inferring the type from its values.
   static ColumnBlock from_values(const std::vector<Value> &values);
+  /// Creates a typed numeric column from native-endian, byte-per-cell storage.
+  static ColumnBlock from_numeric(ColumnType type, std::vector<uint8_t> bytes,
+                                  std::vector<uint8_t> valid = {});
   /// Creates a single-column block of n identical values.
   static ColumnBlock full(size_t n, const Value &value);
 
@@ -54,8 +61,8 @@ public:
   size_t num_columns() const { return num_columns_; }
   /// Returns a single-column snapshot sharing the block until modified.
   ColumnBlock column(size_t index) const;
-  /// Tells if the block stores numbers (int64 or float64).
-  bool is_numeric() const { return type_ == ColumnType::Int64 || type_ == ColumnType::Float64; }
+  /// Tells if the block stores an ONNX numeric type, including bool and complex.
+  bool is_numeric() const { return column_type_is_numeric(type_); }
 
   /// Tells if a value is missing in a single-column block.
   bool is_null(size_t row) const;
@@ -73,8 +80,10 @@ public:
   double as_double(size_t row, size_t column) const;
   /// Returns a string in a single-column String block, or an empty string if missing.
   const std::string &string_at(size_t row) const;
-  /// Returns an integer in a single-column Int64 or DateTime block.
+  /// Returns a raw integer in a single-column Int64, DateTime or Duration block.
   int64_t int_at(size_t row) const;
+  /// Returns a timestamp in a single-column DateTime block; the row must be valid.
+  Timestamp timestamp_at(size_t row) const;
   /// Returns a double in a single-column Float64 block.
   double double_at(size_t row) const;
 
@@ -111,14 +120,16 @@ public:
 
   /// Contiguous float values in column-major order, empty for other types.
   std::span<const double> doubles() const;
-  /// Contiguous integer values in column-major order (Int64 or DateTime).
+  /// Contiguous integer storage in column-major order (Int64, DateTime or Duration).
   std::span<const int64_t> ints() const;
   /// Contiguous string dictionary codes in column-major order (-1 means missing).
   std::span<const int32_t> string_codes() const;
   /// Number of unique strings in the backing dictionary, including unused entries.
   size_t string_dictionary_size() const;
-  /// Contiguous validity mask in column-major order (Int64 or DateTime).
+  /// Contiguous validity mask in column-major order (Int64, DateTime or Duration).
   std::span<const uint8_t> valid() const;
+  /// Native-endian numeric bytes (sub-byte types use one byte per cell internally).
+  std::vector<uint8_t> numeric_bytes() const;
 
 private:
   friend class Table;
@@ -130,6 +141,8 @@ private:
   void require_single_column() const;
   void detach();
   void promote_for(const Value &value);
+  bool uses_numeric_bytes() const;
+  void set_numeric(size_t index, const Value &value);
 
   ColumnType type_;
   size_t num_rows_;

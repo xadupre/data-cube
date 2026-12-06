@@ -77,7 +77,7 @@ void Table::add_block(const std::vector<std::string> &names, ColumnBlock block) 
   std::vector<std::string> new_names = names;
   reserve_extra(names_, new_names.size());
   reserve_extra(column_order_, new_names.size());
-  auto &group = blocks_by_type_.at(static_cast<size_t>(type));
+  auto &group = blocks_by_type_[type];
   reserve_extra(group, 1);
   size_t inserted = 0;
   try {
@@ -122,7 +122,7 @@ void Table::replace_with_block(const std::vector<std::string> &names, ColumnBloc
       logical_positions.push_back(position);
     }
   }
-  auto &group = blocks_by_type_[static_cast<size_t>(type)];
+  auto &group = blocks_by_type_[type];
   const size_t block_index = group.size();
   group.push_back(std::move(block));
   for (size_t i = 0; i < logical_positions.size(); ++i)
@@ -131,7 +131,7 @@ void Table::replace_with_block(const std::vector<std::string> &names, ColumnBloc
 }
 
 void Table::erase_column(ColumnLocation location) {
-  auto &group = blocks_by_type_[static_cast<size_t>(location.type)];
+  auto &group = blocks_by_type_.at(location.type);
   auto &block = group[location.block];
   if (block.num_columns() == 1) {
     const size_t last = group.size() - 1;
@@ -164,12 +164,15 @@ void Table::drop_column(const std::string &name) {
 }
 
 void Table::consolidate() {
-  for (size_t type = 0; type < blocks_by_type_.size(); ++type)
-    consolidate(static_cast<ColumnType>(type));
+  for (const auto &[type, blocks] : blocks_by_type_)
+    consolidate(type);
 }
 
 void Table::consolidate(ColumnType type) {
-  auto &group = blocks_by_type_.at(static_cast<size_t>(type));
+  const auto it = blocks_by_type_.find(type);
+  if (it == blocks_by_type_.end())
+    return;
+  auto &group = it->second;
   if (group.size() <= 1)
     return;
   std::vector<size_t> offsets(group.size());

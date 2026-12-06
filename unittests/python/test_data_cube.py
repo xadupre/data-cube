@@ -1,3 +1,4 @@
+import datetime
 import io
 import os
 import textwrap
@@ -5,13 +6,166 @@ import unittest
 import zipfile
 import numpy as np
 import pandas
+import ml_dtypes
 from data_cube.ext_test_case import ExtTestCase, hide_stdout, skipif_ci_windows
 from data_cube._log_helper import enumerate_csv_files, open_dataframe, filter_data
 from data_cube import DataCube, CubePlot, CubeViewDef, breaking_last_point, mann_kendall
-from data_cube import ColumnBlock, ColumnType, Table, column_to_numpy, to_column
+from data_cube import (
+    ColumnBlock,
+    ColumnType,
+    Duration,
+    Table,
+    Timestamp,
+    column_to_numpy,
+    to_column,
+)
 
 
 class TestColumnBlock(unittest.TestCase):
+    def test_all_onnx_numeric_types(self):
+        types = [
+            ("float32", ColumnType.FLOAT),
+            ("uint8", ColumnType.UINT8),
+            ("int8", ColumnType.INT8),
+            ("uint16", ColumnType.UINT16),
+            ("int16", ColumnType.INT16),
+            ("int32", ColumnType.INT32),
+            ("int64", ColumnType.INT64),
+            ("bool", ColumnType.BOOL),
+            ("float16", ColumnType.FLOAT16),
+            ("float64", ColumnType.DOUBLE),
+            ("uint32", ColumnType.UINT32),
+            ("uint64", ColumnType.UINT64),
+            ("complex64", ColumnType.COMPLEX64),
+            ("complex128", ColumnType.COMPLEX128),
+            (ml_dtypes.bfloat16, ColumnType.BFLOAT16),
+            (ml_dtypes.float8_e4m3fn, ColumnType.FLOAT8E4M3FN),
+            (ml_dtypes.float8_e4m3fnuz, ColumnType.FLOAT8E4M3FNUZ),
+            (ml_dtypes.float8_e5m2, ColumnType.FLOAT8E5M2),
+            (ml_dtypes.float8_e5m2fnuz, ColumnType.FLOAT8E5M2FNUZ),
+            (ml_dtypes.uint4, ColumnType.UINT4),
+            (ml_dtypes.int4, ColumnType.INT4),
+            (ml_dtypes.float4_e2m1fn, ColumnType.FLOAT4E2M1),
+            (ml_dtypes.float8_e8m0fnu, ColumnType.FLOAT8E8M0),
+            (ml_dtypes.uint2, ColumnType.UINT2),
+            (ml_dtypes.int2, ColumnType.INT2),
+            (ml_dtypes.float6_e2m3fn, ColumnType.FLOAT6E2M3),
+            (ml_dtypes.float6_e3m2fn, ColumnType.FLOAT6E3M2),
+        ]
+        from data_cube.cube_py._cubepy import aggregate
+
+        for dtype, coltype in types:
+            with self.subTest(dtype=dtype):
+                values = np.ones(3, dtype=dtype)
+                column = to_column(values)
+                self.assertEqual(coltype, column.type)
+                actual = column_to_numpy(column)
+                self.assertEqual(values.dtype, actual.dtype)
+                np.testing.assert_array_equal(values, actual)
+                self.assertEqual(3, aggregate(column, [0, 1, 2], "sum"))
+                self.assertEqual(1, aggregate(column, [0, 1, 2], "mean"))
+                cast = to_column(np.ones(3)).cast(coltype)
+                self.assertEqual(coltype, cast.type)
+                np.testing.assert_array_equal(values, column_to_numpy(cast))
+                snapshot = column.take([2, 0, 1])
+                snapshot.set(1, None)
+                self.assertEqual(0, column.null_count())
+                self.assertEqual(1, snapshot.null_count())
+                self.assertTrue(np.isnan(column_to_numpy(snapshot)[1]))
+                table = Table()
+                table.add_column("a", column)
+                table.add_column("b", snapshot)
+                table.consolidate()
+                self.assertEqual(2, table.blocks(coltype)[0].num_columns)
+                self.assertEqual(coltype, table.column("b").type)
+                self.assertTrue(table.column("b").is_null(1))
+
+    def test_uint64_exact_and_complex_reductions(self):
+        from data_cube.cube_py._cubepy import aggregate
+
+        values = np.array([2**64 - 1, 2**63 + 1], dtype="uint64")
+        column = to_column(values)
+        self.assertEqual([2**64 - 1, 2**63 + 1], column.to_list())
+        np.testing.assert_array_equal(values, column_to_numpy(column))
+        column.set(0, 2**64 - 2)
+        self.assertEqual(2**64 - 2, column[0])
+        column.set(1, None)
+        self.assertEqual(2**64 - 2, column_to_numpy(column)[0])
+        self.assertEqual(2**64 - 2, aggregate(column, [0, 1], "sum"))
+        with self.assertRaises(OverflowError):
+            aggregate(to_column(values), [0, 1], "sum")
+        with self.assertRaises(OverflowError):
+            aggregate(to_column(np.array([2**63 - 1, 1], dtype="int64")), [0, 1], "sum")
+        complex_values = np.array([1 + 2j, 3 + 4j, complex("nan")], dtype="complex64")
+        column = to_column(complex_values)
+        self.assertEqual([1 + 2j, 3 + 4j, None], column.to_list())
+        np.testing.assert_array_equal(complex_values, column_to_numpy(column))
+        self.assertEqual(4 + 6j, aggregate(column, [0, 1, 2], "sum"))
+        self.assertEqual(2 + 3j, aggregate(column, [0, 1, 2], "mean"))
+        self.assertEqual(4.0, aggregate(column, [0, 1, 2], "var"))
+        with self.assertRaises(ValueError):
+            column.cast(ColumnType.DOUBLE)
+        sequence = to_column([1 + 2j, 3 + 4j])
+        self.assertEqual(ColumnType.COMPLEX128, sequence.type)
+        self.assertEqual(4 + 6j, aggregate(sequence, [0, 1], "sum"))
+        self.assertEqual(2 + 3j, aggregate(sequence, [0, 1], "mean"))
+        sequence = to_column([np.complex64(1 + 2j), None])
+        self.assertEqual(ColumnType.COMPLEX64, sequence.type)
+        self.assertEqual([1 + 2j, None], sequence.to_list())
+        np.testing.assert_array_equal(
+            np.array([1 + 2j, np.nan + 1j * np.nan], dtype=np.complex64),
+            column_to_numpy(sequence),
+        )
+
+    def test_numeric_byteorder_and_strides(self):
+        for dtype in (">i2", ">f4", ">c16"):
+            with self.subTest(dtype=dtype):
+                values = np.array([1, 9, 2, 8], dtype=dtype)[::2]
+                actual = column_to_numpy(to_column(values))
+                self.assertEqual(values.dtype.newbyteorder("="), actual.dtype)
+                np.testing.assert_array_equal(values, actual)
+        values = np.array([3, 0, 9], dtype=np.uint8).view(np.bool_)
+        self.assertEqual([True, False, True], to_column(values).to_list())
+        self.assertEqual([2**64 - 1, None], to_column([np.uint64(2**64 - 1), None]).to_list())
+        self.assertEqual([2**64 - 1, -1], to_column([2**64 - 1, -1]).to_list())
+        column = to_column([ml_dtypes.float8_e4m3fn(1), None])
+        self.assertEqual(ColumnType.FLOAT8E4M3FN, column.type)
+        self.assertTrue(np.isnan(column_to_numpy(column)[1]))
+
+    def test_duration_round_trip(self):
+        large = 2**53 + 1
+        a = np.array([large, 0, -3], dtype="timedelta64[ns]")
+        a[1] = np.timedelta64("NaT", "ns")
+        col = to_column(a)
+        self.assertEqual(ColumnType.Duration, col.type)
+        self.assertEqual([Duration(large), None, Duration(-3)], col.to_list())
+        np.testing.assert_array_equal(a, column_to_numpy(col))
+        self.assertEqual(
+            [Duration(3), None, Duration(-1000)],
+            to_column(
+                [np.timedelta64(3, "ns"), pandas.NaT, datetime.timedelta(microseconds=-1)]
+            ).to_list(),
+        )
+        self.assertEqual([Duration(3)] * 2, to_column(np.timedelta64(3, "ns"), 2).to_list())
+        self.assertEqual([Duration(-1_000_000_000)], to_column(np.array([-1], "m8[s]")).to_list())
+        with self.assertRaises(pandas.errors.OutOfBoundsTimedelta):
+            to_column(np.array([10**12], "m8[s]"))
+
+    def test_duration_reserved_nat_value(self):
+        nat_value = np.iinfo(np.int64).min
+        valid = ColumnBlock.from_durations(np.array([nat_value]), np.array([1], dtype=np.uint8))
+        with self.assertRaisesRegex(ValueError, "reserved NaT value"):
+            column_to_numpy(valid)
+        missing = ColumnBlock.from_durations(np.array([nat_value]), np.array([0], dtype=np.uint8))
+        self.assertTrue(np.isnat(column_to_numpy(missing)[0]))
+        for value in (Duration(nat_value), Timestamp(nat_value)):
+            with self.subTest(value=value):
+                mixed = ColumnBlock(ColumnType.Object, 2)
+                mixed.set(0, value)
+                mixed.set(1, 1.0)
+                with self.assertRaisesRegex(ValueError, "reserved NaT value"):
+                    column_to_numpy(mixed)
+
     def test_string_blocks_keep_decoded_values_and_missing_mask(self):
         table = Table()
         table.add_column("a", ColumnBlock.from_strings(["x", None, "x"]))
@@ -70,6 +224,178 @@ class TestColumnBlock(unittest.TestCase):
 
 
 class TestDataCube(ExtTestCase):
+    def test_uint64_side_by_side_comparisons_are_exact(self):
+        first = 2**53
+        df = pandas.DataFrame(
+            {
+                "date": pandas.to_datetime(["2025-01-01"] * 2),
+                "run": ["A", "B"],
+                "model": ["M1", "M1"],
+                "value": np.array([first, first + 1], dtype=np.uint64),
+            }
+        )
+        cube = DataCube(df, keys=["run", "model"], values=["value"]).load()
+        _, _, col = cube.sbs(dict(A=dict(run="A"), B=dict(run="B")))
+        self.assertEqual(1, col[("value", "A<B", "")].iloc[0])
+        self.assertEqual(0, col[("value", "A==B", "")].iloc[0])
+
+    def test_numeric_dtype_views_and_comparisons(self):
+        for dtype in (np.float32, np.uint64, ml_dtypes.float6_e2m3fn, np.complex64):
+            with self.subTest(dtype=dtype):
+                values = np.array([1, 2, 3, 4] * 3, dtype=dtype)
+                expected = 2.0
+                if dtype == np.complex64:
+                    values += 1j
+                    expected += 1j
+                df = pandas.DataFrame(
+                    {
+                        "date": pandas.to_datetime(
+                            ["2025-01-01"] * 4 + ["2025-01-02"] * 4 + ["2025-01-03"] * 4
+                        ),
+                        "run": ["A", "B", "A", "B"] * 3,
+                        "model": ["M1", "M1", "M2", "M2"] * 3,
+                        "value": values,
+                    }
+                )
+                cube = DataCube(df, keys=["run", "model"], values=["value"]).load()
+                _, agg, col = cube.sbs(dict(A=dict(run="A"), B=dict(run="B")))
+                self.assertEqual(
+                    expected, agg.loc[(pandas.Timestamp("2025-01-01"), "value"), ("A", "A")]
+                )
+                self.assertEqual(1, col[("value", "A<B", "")].iloc[0])
+                if dtype == np.complex64:
+                    with self.assertRaisesRegex(ValueError, "requires real-valued metrics"):
+                        cube.cube_time()
+                else:
+                    self.assertEqual([0] * 4, cube.cube_time().data["value"].tolist())
+
+    def test_temporal_view(self):
+        dates = pandas.to_datetime(
+            ["2025-01-01T00:00:00.000000003", "2025-01-01T00:00:00.000000001"]
+        )
+        df = pandas.DataFrame(
+            {
+                "date": dates.repeat(2),
+                "run": ["a", "b", "a", "b"],
+                "elapsed": np.array([2**53 + 1, 2, -4, -(2**63)], dtype="timedelta64[ns]"),
+                "finished": pandas.Series([pandas.NaT] * 4, dtype="datetime64[ns]"),
+            }
+        )
+        cube = DataCube(df, keys=["run"], values=["elapsed", "finished"]).load()
+        elapsed = cube.view(
+            CubeViewDef(["date"], ["elapsed"], key_agg=["run"], agg_args="sum", dropna=False)
+        )
+        finished = cube.view(
+            CubeViewDef(["date"], ["finished"], key_agg=["run"], agg_args="mean", dropna=False)
+        )
+        time_index = elapsed.index.get_level_values("date")
+        self.assertIsInstance(time_index, pandas.DatetimeIndex)
+        self.assertEqual(list(dates[::-1]), time_index.tolist())
+        self.assertEqual([-4, 2**53 + 3], elapsed["VALUE"].to_numpy().view("int64").tolist())
+        self.assertEqual(np.dtype("datetime64[ns]"), finished["VALUE"].dtype)
+        self.assertTrue(finished["VALUE"].isna().all())
+        latest = DataCube(df, keys=["run"], values=["elapsed"], recent=True).load()
+        self.assertEqual([dates[0], dates[0]], latest.data["date"].tolist())
+        self.assertEqual(Timestamp(dates[0].value), latest.cpp.data.column("date")[0])
+
+    def test_sbs_duration_metrics(self):
+        df = pandas.DataFrame(
+            {
+                "date": pandas.to_datetime(["2025-01-01"] * 4 + ["2025-01-02"] * 4),
+                "run": ["A", "B", "A", "B"] * 2,
+                "model": ["M1", "M1", "M2", "M2"] * 2,
+                "elapsed": np.array(
+                    [10, 5, 14, np.iinfo(np.int64).min, 20, 25, np.iinfo(np.int64).min, 28],
+                    dtype="timedelta64[ns]",
+                ),
+                "score": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            }
+        )
+        configs = dict(A=dict(run="A"), B=dict(run="B"))
+
+        duration_cube = DataCube(
+            df, keys=["run", "model"], values=["elapsed"], time="date"
+        ).load()
+        raw, agg, col = duration_cube.sbs(configs)
+        self.assertIn("elapsed", raw.index.get_level_values("METRICS"))
+        self.assertIn("elapsed", agg.index.get_level_values("METRICS"))
+        self.assertEqual(
+            pandas.Timedelta(12, unit="ns"),
+            agg.loc[(pandas.Timestamp("2025-01-01"), "elapsed"), ("A", "A")],
+        )
+        self.assertEqual(
+            pandas.Timedelta(5, unit="ns"),
+            agg.loc[(pandas.Timestamp("2025-01-01"), "elapsed"), ("B", "B")],
+        )
+        self.assertEqual(
+            pandas.Timedelta(20, unit="ns"),
+            agg.loc[(pandas.Timestamp("2025-01-02"), "elapsed"), ("A", "A")],
+        )
+        self.assertEqual(
+            pandas.Timedelta(26, unit="ns"),
+            agg.loc[(pandas.Timestamp("2025-01-02"), "elapsed"), ("B", "B")],
+        )
+        elapsed = col.xs("elapsed", axis=1, level="METRICS")
+        elapsed_a = elapsed["A"].iloc[:, 0]
+        self.assertEqual("timedelta64[ns]", str(elapsed_a.dtype))
+        np.testing.assert_array_equal(
+            np.array([10, 20, 14, np.iinfo(np.int64).min], dtype="timedelta64[ns]"),
+            elapsed_a.to_numpy(),
+        )
+        self.assertEqual(
+            1, col.loc[("M2", pandas.Timestamp("2025-01-01")), ("elapsed", "A∧∅B", "")]
+        )
+        self.assertEqual(
+            pandas.Timedelta(0, unit="ns"),
+            col.loc[("M2", pandas.Timestamp("2025-01-01")), ("elapsed", "A*(A∧B)", "")],
+        )
+        self.assertEqual(
+            1, col.loc[("M2", pandas.Timestamp("2025-01-02")), ("elapsed", "∅A∧B", "")]
+        )
+        self.assertEqual(
+            pandas.Timedelta(0, unit="ns"),
+            col.loc[("M2", pandas.Timestamp("2025-01-02")), ("elapsed", "B*(A∧B)", "")],
+        )
+
+        mixed_cube = DataCube(
+            df, keys=["run", "model"], values=["elapsed", "score"], time="date"
+        ).load()
+        raw, agg, col = mixed_cube.sbs(configs)
+        for frame in (raw, agg):
+            self.assertIn("elapsed", frame.index.get_level_values("METRICS"))
+            self.assertIn("score", frame.index.get_level_values("METRICS"))
+        date = pandas.Timestamp("2025-01-01")
+        self.assertIsInstance(agg.loc[(date, "score"), ("A", "A")], (float, np.floating))
+        self.assertEqual(2.0, agg.loc[(date, "score"), ("A", "A")])
+        self.assertIsInstance(agg.loc[(date, "elapsed"), ("A", "A")], pandas.Timedelta)
+        self.assertEqual(pandas.Timedelta(12, unit="ns"), agg.loc[(date, "elapsed"), ("A", "A")])
+        self.assertIsInstance(raw.loc[("score", "M1", date), ("A", "A")], (float, np.floating))
+        self.assertEqual(1.0, raw.loc[("score", "M1", date), ("A", "A")])
+        self.assertIsInstance(raw.loc[("elapsed", "M1", date), ("A", "A")], pandas.Timedelta)
+        self.assertEqual(
+            pandas.Timedelta(10, unit="ns"), raw.loc[("elapsed", "M1", date), ("A", "A")]
+        )
+        self.assertTrue(pandas.isna(raw.loc[("elapsed", "M2", date), ("B", "B")]))
+        elapsed = col.xs("elapsed", axis=1, level="METRICS")
+        self.assertEqual("timedelta64[ns]", str(elapsed["A"].iloc[:, 0].dtype))
+
+    def test_temporal_index_with_missing_date(self):
+        df = pandas.DataFrame(
+            {
+                "date": [
+                    pandas.Timestamp("2025-01-01"),
+                    pandas.NaT,
+                    pandas.Timestamp("2025-01-02"),
+                ],
+                "run": ["a", "a", "a"],
+                "value": [2.0, 1.0, np.nan],
+            }
+        )
+        cube = DataCube(df, keys=["run"], values=["value"]).load()
+        view = cube.view(CubeViewDef(key_index=["date"], values=["value"]))
+        self.assertIsInstance(view.index, pandas.DatetimeIndex)
+        self.assertEqual([False, True], view.index.isna().tolist())
+
     @classmethod
     def df1(cls):
         return pandas.read_csv(io.StringIO(textwrap.dedent("""
@@ -420,6 +746,22 @@ class TestDataCube(ExtTestCase):
         cube_time = cube.cube_time(threshold=1.1)
         v = cube_time.data["time_p"].tolist()
         self.assertEqual([0, -1], v)
+
+    def test_historical_cube_time_duration(self):
+        df = pandas.DataFrame(
+            {
+                "date": pandas.date_range("2025-01-01", periods=4),
+                "run": ["x"] * 4,
+                "elapsed": np.array([1, 1, 2, 2], dtype="timedelta64[ns]"),
+            }
+        )
+        cube = DataCube(df.iloc[:3], keys=["run"], values=["elapsed"], time="date").load()
+        self.assertEqual([1], cube.cube_time().data["elapsed"].tolist())
+
+        df["elapsed"] = np.array([1, np.iinfo(np.int64).min, 1, 2], dtype="timedelta64[ns]")
+        df.loc[1, "elapsed"] = pandas.NaT
+        cube = DataCube(df, keys=["run"], values=["elapsed"], time="date").load()
+        self.assertEqual([0], cube.cube_time().data["elapsed"].tolist())
 
     @hide_stdout()
     def test_historical_cube_time_mask(self):

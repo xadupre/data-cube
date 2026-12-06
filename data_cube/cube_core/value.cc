@@ -74,40 +74,82 @@ bool read_number(std::string_view s, size_t *pos, int min_digits, int max_digits
 
 int value_kind(const Value &v) {
   if (is_null(v))
-    return 3;
-  if (std::holds_alternative<int64_t>(v) || std::holds_alternative<double>(v))
+    return 4;
+  if (is_number(v))
     return 0;
   if (std::holds_alternative<std::string>(v))
     return 1;
-  return 2;
+  return std::holds_alternative<Timestamp>(v) ? 2 : 3;
+}
+
+Value real_component(const Value &value) {
+  if (const auto *c = std::get_if<std::complex<double>>(&value))
+    return c->real();
+  if (const auto *b = std::get_if<bool>(&value))
+    return int64_t(*b);
+  return value;
+}
+
+int compare_real_values(const Value &a, const Value &b) {
+  if (const auto *x = std::get_if<int64_t>(&a)) {
+    if (const auto *y = std::get_if<int64_t>(&b))
+      return *x < *y ? -1 : (*x > *y ? 1 : 0);
+    if (const auto *y = std::get_if<uint64_t>(&b)) {
+      if (*x < 0)
+        return -1;
+      const auto integer = static_cast<uint64_t>(*x);
+      return integer < *y ? -1 : (integer > *y ? 1 : 0);
+    }
+    return -compare_real_values(b, a);
+  }
+  if (const auto *x = std::get_if<uint64_t>(&a)) {
+    if (const auto *y = std::get_if<uint64_t>(&b))
+      return *x < *y ? -1 : (*x > *y ? 1 : 0);
+    return -compare_real_values(b, a);
+  }
+  const auto x = std::get<double>(a);
+  if (const auto *y = std::get_if<int64_t>(&b)) {
+    if (x < -std::ldexp(1.0, 63))
+      return -1;
+    if (x >= std::ldexp(1.0, 63))
+      return 1;
+    const auto integer = static_cast<int64_t>(x);
+    if (integer != *y)
+      return integer < *y ? -1 : 1;
+    const double truncated = static_cast<double>(integer);
+    return x < truncated ? -1 : (x > truncated ? 1 : 0);
+  }
+  if (const auto *y = std::get_if<uint64_t>(&b)) {
+    if (x < 0)
+      return -1;
+    if (x >= std::ldexp(1.0, 64))
+      return 1;
+    const auto integer = static_cast<uint64_t>(x);
+    if (integer != *y)
+      return integer < *y ? -1 : 1;
+    const double truncated = static_cast<double>(integer);
+    return x < truncated ? -1 : (x > truncated ? 1 : 0);
+  }
+  const auto y = std::get<double>(b);
+  return x < y ? -1 : (x > y ? 1 : 0);
 }
 
 } // namespace
-
-const char *column_type_name(ColumnType type) {
-  switch (type) {
-  case ColumnType::Int64:
-    return "int64";
-  case ColumnType::Float64:
-    return "float64";
-  case ColumnType::String:
-    return "object";
-  case ColumnType::DateTime:
-    return "datetime64[ns]";
-  }
-  return "unknown";
-}
 
 bool is_null(const Value &value) {
   if (std::holds_alternative<std::monostate>(value))
     return true;
   if (const double *d = std::get_if<double>(&value))
     return std::isnan(*d);
+  if (const auto *c = std::get_if<std::complex<double>>(&value))
+    return std::isnan(c->real()) || std::isnan(c->imag());
   return false;
 }
 
 bool is_number(const Value &value) {
-  return std::holds_alternative<int64_t>(value) || std::holds_alternative<double>(value);
+  return std::holds_alternative<int64_t>(value) || std::holds_alternative<double>(value) ||
+         std::holds_alternative<uint64_t>(value) ||
+         std::holds_alternative<std::complex<double>>(value) || std::holds_alternative<bool>(value);
 }
 
 double value_as_double(const Value &value) {
@@ -115,7 +157,21 @@ double value_as_double(const Value &value) {
     return *d;
   if (const int64_t *i = std::get_if<int64_t>(&value))
     return static_cast<double>(*i);
+  if (const auto *i = std::get_if<uint64_t>(&value))
+    return static_cast<double>(*i);
+  if (const auto *b = std::get_if<bool>(&value))
+    return *b ? 1.0 : 0.0;
   return std::nan("");
+}
+
+std::complex<long double> value_as_complex(const Value &value) {
+  if (const auto *i = std::get_if<int64_t>(&value))
+    return {static_cast<long double>(*i), 0};
+  if (const auto *i = std::get_if<uint64_t>(&value))
+    return {static_cast<long double>(*i), 0};
+  if (const auto *c = std::get_if<std::complex<double>>(&value))
+    return {c->real(), c->imag()};
+  return {value_as_double(value), 0};
 }
 
 int compare_values(const Value &a, const Value &b) {
@@ -125,11 +181,10 @@ int compare_values(const Value &a, const Value &b) {
     return ka < kb ? -1 : 1;
   switch (ka) {
   case 0: {
-    if (std::holds_alternative<int64_t>(a) && std::holds_alternative<int64_t>(b)) {
-      const int64_t x = std::get<int64_t>(a), y = std::get<int64_t>(b);
-      return x < y ? -1 : (x > y ? 1 : 0);
-    }
-    const double x = value_as_double(a), y = value_as_double(b);
+    const int real = compare_real_values(real_component(a), real_component(b));
+    if (real != 0)
+      return real;
+    const auto x = value_as_complex(a).imag(), y = value_as_complex(b).imag();
     return x < y ? -1 : (x > y ? 1 : 0);
   }
   case 1: {
@@ -137,7 +192,11 @@ int compare_values(const Value &a, const Value &b) {
     return c < 0 ? -1 : (c > 0 ? 1 : 0);
   }
   case 2: {
-    const int64_t x = std::get<Timestamp>(a).ns, y = std::get<Timestamp>(b).ns;
+    const auto x = std::get<Timestamp>(a), y = std::get<Timestamp>(b);
+    return x < y ? -1 : (x > y ? 1 : 0);
+  }
+  case 3: {
+    const auto x = std::get<Duration>(a), y = std::get<Duration>(b);
     return x < y ? -1 : (x > y ? 1 : 0);
   }
   default:
@@ -167,9 +226,18 @@ std::string value_to_string(const Value &value) {
     return std::to_string(*i);
   if (const double *d = std::get_if<double>(&value))
     return format_double(*d);
+  if (const auto *i = std::get_if<uint64_t>(&value))
+    return std::to_string(*i);
+  if (const auto *b = std::get_if<bool>(&value))
+    return *b ? "True" : "False";
+  if (const auto *c = std::get_if<std::complex<double>>(&value))
+    return "(" + format_double(c->real()) + (std::signbit(c->imag()) ? "" : "+") +
+           format_double(c->imag()) + "j)";
   if (const std::string *s = std::get_if<std::string>(&value))
     return *s;
-  return format_timestamp(std::get<Timestamp>(value).ns);
+  if (const auto *t = std::get_if<Timestamp>(&value))
+    return format_timestamp(t->ns());
+  return std::to_string(std::get<Duration>(value).ns()) + "ns";
 }
 
 bool parse_double(std::string_view text, double *value) {

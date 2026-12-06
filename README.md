@@ -43,7 +43,7 @@ cube.to_excel("report.xlsx", views={"latency": CubeViewDef(["model_name"], ["tim
 ## Build
 
 ```bash
-python -m pip install nanobind numpy pandas cmake
+python -m pip install nanobind numpy pandas ml_dtypes cmake
 python setup.py build_ext --inplace              # extension copied into data_cube/cube_py
 python setup.py build_ext --inplace --cpp-tests  # also builds and runs the C++ tests
 PYTHONPATH=. python -m pytest unittests/python

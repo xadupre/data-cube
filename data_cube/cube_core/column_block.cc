@@ -6,8 +6,11 @@
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -54,6 +57,8 @@ struct ColumnBlock::Storage {
   std::vector<int64_t> ints;
   std::vector<int32_t> string_codes;
   std::vector<uint8_t> valid;
+  std::vector<uint8_t> numeric;
+  std::vector<Value> objects;
 
   std::unordered_map<std::string, int32_t> codes_by_string;
   // Map keys own the strings; their addresses are stable across insertions and rehashes.
@@ -114,15 +119,77 @@ ColumnBlock::ColumnBlock(ColumnType type, size_t num_rows, size_t num_columns)
     break;
   case ColumnType::Int64:
   case ColumnType::DateTime:
+  case ColumnType::Duration:
     storage_->ints.assign(n, 0);
     storage_->valid.assign(n, 0);
     break;
   case ColumnType::String:
     storage_->string_codes.assign(n, missing_string);
     break;
+  case ColumnType::Object:
+    storage_->objects.resize(n);
+    break;
   default:
-    throw std::invalid_argument("Invalid ColumnBlock type.");
+    if (!column_type_is_numeric(type))
+      throw std::invalid_argument("Invalid ColumnBlock type.");
+    storage_->numeric.resize(checked_cells(n, column_type_size(type)));
+    storage_->valid.assign(n, 0);
   }
+}
+
+bool ColumnBlock::uses_numeric_bytes() const {
+  return is_numeric() && type_ != ColumnType::Int64 && type_ != ColumnType::Float64;
+}
+
+ColumnBlock ColumnBlock::from_numeric(ColumnType type, std::vector<uint8_t> bytes,
+                                      std::vector<uint8_t> valid) {
+  if (!column_type_is_numeric(type))
+    throw std::invalid_argument("from_numeric requires a numeric type.");
+  const size_t width = column_type_size(type);
+  if (bytes.size() % width != 0)
+    throw std::invalid_argument("Numeric storage size must be a multiple of the cell size.");
+  const size_t rows = bytes.size() / width;
+  valid = full_mask(rows, std::move(valid));
+  if (type == ColumnType::Int64 || type == ColumnType::Float64) {
+    ColumnBlock result(type, rows);
+    if (type == ColumnType::Int64) {
+      if (!bytes.empty())
+        std::memcpy(result.storage_->ints.data(), bytes.data(), bytes.size());
+      result.storage_->valid = std::move(valid);
+    } else {
+      if (!bytes.empty())
+        std::memcpy(result.storage_->doubles.data(), bytes.data(), bytes.size());
+      for (size_t i = 0; i < rows; ++i)
+        if (!valid[i])
+          result.storage_->doubles[i] = std::nan("");
+    }
+    return result;
+  }
+  ColumnBlock result(type, rows);
+  result.storage_->numeric = std::move(bytes);
+  result.storage_->valid = std::move(valid);
+  // Decode every valid cell to validate low-bit encodings at the public boundary.
+  for (size_t i = 0; i < rows; ++i)
+    if (result.storage_->valid[i] && data_cube::is_null(result.get(i)))
+      result.storage_->valid[i] = 0;
+  return result;
+}
+
+std::vector<uint8_t> ColumnBlock::numeric_bytes() const {
+  if (!is_numeric())
+    throw std::invalid_argument("numeric_bytes requires a numeric block.");
+  const size_t width = column_type_size(type_);
+  const size_t count = checked_cells(num_rows_ * num_columns_, width);
+  std::vector<uint8_t> result(count);
+  if (count != 0) {
+    if (type_ == ColumnType::Int64)
+      std::memcpy(result.data(), ints().data(), count);
+    else if (type_ == ColumnType::Float64)
+      std::memcpy(result.data(), doubles().data(), count);
+    else
+      std::copy_n(storage_->numeric.begin() + offset_ * width, count, result.begin());
+  }
+  return result;
 }
 
 ColumnBlock ColumnBlock::from_doubles(std::vector<double> values) {
@@ -158,6 +225,12 @@ ColumnBlock ColumnBlock::from_timestamps(std::vector<int64_t> ns, std::vector<ui
   return c;
 }
 
+ColumnBlock ColumnBlock::from_durations(std::vector<int64_t> ns, std::vector<uint8_t> valid) {
+  ColumnBlock c = from_int64(std::move(ns), std::move(valid));
+  c.type_ = ColumnType::Duration;
+  return c;
+}
+
 ColumnType ColumnBlock::type_of(const Value &value) {
   if (std::holds_alternative<int64_t>(value))
     return ColumnType::Int64;
@@ -167,6 +240,14 @@ ColumnType ColumnBlock::type_of(const Value &value) {
     return ColumnType::String;
   if (std::holds_alternative<Timestamp>(value))
     return ColumnType::DateTime;
+  if (std::holds_alternative<Duration>(value))
+    return ColumnType::Duration;
+  if (std::holds_alternative<uint64_t>(value))
+    return ColumnType::UINT64;
+  if (std::holds_alternative<std::complex<double>>(value))
+    return ColumnType::COMPLEX128;
+  if (std::holds_alternative<bool>(value))
+    return ColumnType::BOOL;
   return ColumnType::Int64;
 }
 
@@ -222,7 +303,7 @@ std::span<const double> ColumnBlock::doubles() const {
 }
 
 std::span<const int64_t> ColumnBlock::ints() const {
-  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime)
+  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime && type_ != ColumnType::Duration)
     return {};
   return std::span<const int64_t>(storage_->ints).subspan(offset_, num_rows_ * num_columns_);
 }
@@ -237,7 +318,8 @@ std::span<const int32_t> ColumnBlock::string_codes() const {
 size_t ColumnBlock::string_dictionary_size() const { return storage_->strings_by_code.size(); }
 
 std::span<const uint8_t> ColumnBlock::valid() const {
-  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime)
+  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime &&
+      type_ != ColumnType::Duration && !uses_numeric_bytes())
     return {};
   return std::span<const uint8_t>(storage_->valid).subspan(offset_, num_rows_ * num_columns_);
 }
@@ -250,10 +332,17 @@ void ColumnBlock::detach() {
     break;
   case ColumnType::Int64:
   case ColumnType::DateTime:
+  case ColumnType::Duration:
     storage_size = storage_->ints.size();
     break;
   case ColumnType::String:
     storage_size = storage_->string_codes.size();
+    break;
+  case ColumnType::Object:
+    storage_size = storage_->objects.size();
+    break;
+  default:
+    storage_size = storage_->numeric.size() / column_type_size(type_);
     break;
   }
   const size_t cells = num_rows_ * num_columns_;
@@ -277,6 +366,11 @@ void ColumnBlock::detach() {
     copy->string_codes = copy->remap(*this);
   if (!v.empty())
     copy->valid.assign(v.begin(), v.end());
+  if (type_ == ColumnType::Object)
+    copy->objects.assign(storage_->objects.begin() + offset_,
+                         storage_->objects.begin() + offset_ + cells);
+  if (uses_numeric_bytes())
+    copy->numeric = numeric_bytes();
   storage_ = std::move(copy);
   offset_ = 0;
 }
@@ -295,6 +389,14 @@ bool ColumnBlock::is_null_at(size_t index) const {
     return std::isnan(storage_->doubles[index]);
   if (type_ == ColumnType::String)
     return storage_->string_codes[index] == missing_string;
+  if (type_ == ColumnType::Object)
+    return data_cube::is_null(storage_->objects[index]);
+  if (uses_numeric_bytes() && storage_->valid[index]) {
+    const size_t width = column_type_size(type_);
+    const auto value = decode_numeric(
+        type_, std::span<const uint8_t>(storage_->numeric).subspan(index * width, width));
+    return std::isnan(value.real()) || std::isnan(value.imag());
+  }
   return storage_->valid[index] == 0;
 }
 
@@ -306,6 +408,9 @@ size_t ColumnBlock::null_count() const {
   } else if (type_ == ColumnType::String) {
     const auto codes = string_codes();
     n = static_cast<size_t>(std::count(codes.begin(), codes.end(), missing_string));
+  } else if (type_ == ColumnType::Object || uses_numeric_bytes()) {
+    for (size_t i = 0; i < num_rows_ * num_columns_; ++i)
+      n += is_null_at(offset_ + i) ? 1 : 0;
   } else {
     for (uint8_t value : valid())
       n += value == 0 ? 1 : 0;
@@ -331,8 +436,30 @@ Value ColumnBlock::get(size_t row, size_t column) const {
     return storage_->string_for(storage_->string_codes[i]);
   case ColumnType::DateTime:
     return Timestamp{storage_->ints[i]};
+  case ColumnType::Duration:
+    return Duration{storage_->ints[i]};
+  case ColumnType::Object:
+    return storage_->objects[i];
+  default: {
+    const size_t width = column_type_size(type_);
+    const auto bytes = std::span<const uint8_t>(storage_->numeric).subspan(i * width, width);
+    // Avoid a floating-point intermediate for the full unsigned 64-bit range.
+    if (type_ == ColumnType::UINT64) {
+      uint64_t value;
+      std::memcpy(&value, bytes.data(), sizeof(value));
+      return value;
+    }
+    const auto value = decode_numeric(type_, bytes);
+    if (column_type_is_complex(type_))
+      return std::complex<double>(value);
+    if (type_ == ColumnType::BOOL)
+      return value.real() != 0;
+    if (column_type_is_integer(type_))
+      return column_type_is_unsigned(type_) ? Value(static_cast<uint64_t>(value.real()))
+                                            : Value(static_cast<int64_t>(value.real()));
+    return static_cast<double>(value.real());
   }
-  throw std::logic_error("Invalid ColumnBlock type.");
+  }
 }
 
 double ColumnBlock::as_double(size_t row) const {
@@ -344,6 +471,8 @@ double ColumnBlock::as_double(size_t row, size_t column) const {
   const size_t i = index_of(row, column);
   if (type_ == ColumnType::Float64)
     return storage_->doubles[i];
+  if (uses_numeric_bytes())
+    return value_as_double(get(row, column));
   return type_ == ColumnType::Int64 && !is_null_at(i) ? static_cast<double>(storage_->ints[i])
                                                       : std::nan("");
 }
@@ -359,9 +488,15 @@ const std::string &ColumnBlock::string_at(size_t row) const {
 
 int64_t ColumnBlock::int_at(size_t row) const {
   require_single_column();
-  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime)
-    throw std::invalid_argument("int_at requires an Int64 or DateTime block.");
+  if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime && type_ != ColumnType::Duration)
+    throw std::invalid_argument("int_at requires an Int64, DateTime or Duration block.");
   return storage_->ints[index_of(row, 0)];
+}
+
+Timestamp ColumnBlock::timestamp_at(size_t row) const {
+  if (type_ != ColumnType::DateTime || is_null(row))
+    throw std::invalid_argument("timestamp_at requires a valid DateTime cell.");
+  return Timestamp{int_at(row)};
 }
 
 double ColumnBlock::double_at(size_t row) const {
@@ -374,14 +509,28 @@ double ColumnBlock::double_at(size_t row) const {
 ColumnType ColumnBlock::common_type(ColumnType a, ColumnType b) {
   if (a == b)
     return a;
-  if ((a == ColumnType::Int64 && b == ColumnType::Float64) ||
-      (a == ColumnType::Float64 && b == ColumnType::Int64))
-    return ColumnType::Float64;
-  return ColumnType::String;
+  if (a == ColumnType::Object || b == ColumnType::Object)
+    return ColumnType::Object;
+  if (column_type_is_numeric(a) && column_type_is_numeric(b)) {
+    if (column_type_is_complex(a) || column_type_is_complex(b))
+      return ColumnType::COMPLEX128;
+    if (!column_type_is_integer(a) || !column_type_is_integer(b))
+      return ColumnType::Float64;
+    if (column_type_is_unsigned(a) != column_type_is_unsigned(b) &&
+        (a == ColumnType::UINT64 || b == ColumnType::UINT64))
+      return ColumnType::Object;
+    return column_type_is_unsigned(a) && column_type_is_unsigned(b) ? ColumnType::UINT64
+                                                                    : ColumnType::Int64;
+  }
+  if (a == ColumnType::String || b == ColumnType::String)
+    return ColumnType::String;
+  return ColumnType::Object;
 }
 
 void ColumnBlock::promote_for(const Value &value) {
-  if (data_cube::is_null(value))
+  if (data_cube::is_null(value) || type_ == ColumnType::Object ||
+      (uses_numeric_bytes() && is_number(value) &&
+       (column_type_is_complex(type_) || !std::holds_alternative<std::complex<double>>(value))))
     return;
   const ColumnType vt = type_of(value);
   if (vt == type_ || common_type(type_, vt) == type_)
@@ -390,6 +539,32 @@ void ColumnBlock::promote_for(const Value &value) {
   const ColumnType target = (n == 0 || null_count() == n) ? vt : common_type(type_, vt);
   if (target != type_)
     *this = cast(target);
+}
+
+void ColumnBlock::set_numeric(size_t index, const Value &value) {
+  const size_t width = column_type_size(type_);
+  auto target = std::span<uint8_t>(storage_->numeric).subspan(index * width, width);
+  const bool null = data_cube::is_null(value);
+  if (!null) {
+    if (!is_number(value))
+      throw std::invalid_argument("A numeric cell requires a numeric value.");
+    if (type_ == ColumnType::UINT64 &&
+        (std::holds_alternative<uint64_t>(value) || std::holds_alternative<int64_t>(value))) {
+      uint64_t integer;
+      if (const auto *signed_integer = std::get_if<int64_t>(&value)) {
+        if (*signed_integer < 0)
+          throw std::out_of_range("Unsigned integer cell cannot store a negative value.");
+        integer = static_cast<uint64_t>(*signed_integer);
+      } else {
+        integer = std::get<uint64_t>(value);
+      }
+      std::memcpy(target.data(), &integer, sizeof(integer));
+    } else {
+      const auto number = value_as_complex(value);
+      encode_numeric(type_, number.real(), number.imag(), target);
+    }
+  }
+  storage_->valid[index] = null ? 0 : 1;
 }
 
 void ColumnBlock::push_back(const Value &value) {
@@ -407,18 +582,40 @@ void ColumnBlock::push_back(const Value &value) {
   case ColumnType::Int64:
     reserve_for(storage_->ints, new_size);
     reserve_for(storage_->valid, new_size);
-    storage_->ints.push_back(null ? 0 : std::get<int64_t>(value));
+    storage_->ints.push_back(null ? 0
+                                  : (std::holds_alternative<bool>(value)
+                                         ? static_cast<int64_t>(std::get<bool>(value))
+                                         : std::get<int64_t>(value)));
     storage_->valid.push_back(null ? 0 : 1);
     break;
   case ColumnType::DateTime:
+  case ColumnType::Duration:
     reserve_for(storage_->ints, new_size);
     reserve_for(storage_->valid, new_size);
-    storage_->ints.push_back(null ? 0 : std::get<Timestamp>(value).ns);
+    storage_->ints.push_back(null                            ? 0
+                             : type_ == ColumnType::DateTime ? std::get<Timestamp>(value).ns()
+                                                             : std::get<Duration>(value).ns());
     storage_->valid.push_back(null ? 0 : 1);
     break;
   case ColumnType::String:
     storage_->string_codes.push_back(storage_->encode(value));
     break;
+  case ColumnType::Object:
+    storage_->objects.push_back(null ? Value{} : value);
+    break;
+  default: {
+    const size_t width = column_type_size(type_);
+    storage_->numeric.resize(checked_cells(new_size, width));
+    storage_->valid.resize(new_size);
+    try {
+      set_numeric(num_rows_, value);
+    } catch (...) {
+      storage_->numeric.resize(num_rows_ * width);
+      storage_->valid.resize(num_rows_);
+      throw;
+    }
+    break;
+  }
   }
   num_rows_ = new_size;
 }
@@ -439,15 +636,27 @@ void ColumnBlock::set(size_t row, size_t column, const Value &value) {
     storage_->doubles[i] = null ? std::nan("") : value_as_double(value);
     break;
   case ColumnType::Int64:
-    storage_->ints[i] = null ? 0 : std::get<int64_t>(value);
+    storage_->ints[i] =
+        null ? 0
+             : (std::holds_alternative<bool>(value) ? static_cast<int64_t>(std::get<bool>(value))
+                                                    : std::get<int64_t>(value));
     storage_->valid[i] = null ? 0 : 1;
     break;
   case ColumnType::DateTime:
-    storage_->ints[i] = null ? 0 : std::get<Timestamp>(value).ns;
+  case ColumnType::Duration:
+    storage_->ints[i] = null                            ? 0
+                        : type_ == ColumnType::DateTime ? std::get<Timestamp>(value).ns()
+                                                        : std::get<Duration>(value).ns();
     storage_->valid[i] = null ? 0 : 1;
     break;
   case ColumnType::String:
     storage_->string_codes[i] = storage_->encode(value);
+    break;
+  case ColumnType::Object:
+    storage_->objects[i] = null ? Value{} : value;
+    break;
+  default:
+    set_numeric(i, value);
     break;
   }
 }
@@ -461,7 +670,9 @@ void ColumnBlock::append(const ColumnBlock &other) {
     throw std::length_error("ColumnBlock has too many rows.");
   ColumnBlock src = other;
   ColumnType target = type_;
-  if (num_rows_ == 0 || null_count() == num_rows_)
+  if (type_ == ColumnType::Object)
+    target = ColumnType::Object;
+  else if (num_rows_ == 0 || null_count() == num_rows_)
     target = src.null_count() == src.num_rows_ ? common_type(type_, src.type_) : src.type_;
   else if (src.null_count() != src.num_rows_)
     target = common_type(type_, src.type_);
@@ -478,7 +689,8 @@ void ColumnBlock::append(const ColumnBlock &other) {
     break;
   }
   case ColumnType::Int64:
-  case ColumnType::DateTime: {
+  case ColumnType::DateTime:
+  case ColumnType::Duration: {
     const auto values = src.ints();
     const auto valid = src.valid();
     reserve_for(storage_->ints, new_size);
@@ -491,6 +703,17 @@ void ColumnBlock::append(const ColumnBlock &other) {
     const auto codes = storage_->remap(src);
     reserve_for(storage_->string_codes, new_size);
     storage_->string_codes.insert(storage_->string_codes.end(), codes.begin(), codes.end());
+    break;
+  }
+  case ColumnType::Object:
+    storage_->objects.insert(storage_->objects.end(), src.storage_->objects.begin() + src.offset_,
+                             src.storage_->objects.begin() + src.offset_ + src.num_rows_);
+    break;
+  default: {
+    const auto bytes = src.numeric_bytes();
+    const auto mask = src.valid();
+    storage_->numeric.insert(storage_->numeric.end(), bytes.begin(), bytes.end());
+    storage_->valid.insert(storage_->valid.end(), mask.begin(), mask.end());
     break;
   }
   }
@@ -521,7 +744,8 @@ void ColumnBlock::add_column(const ColumnBlock &column) {
     break;
   }
   case ColumnType::Int64:
-  case ColumnType::DateTime: {
+  case ColumnType::DateTime:
+  case ColumnType::Duration: {
     const auto values = src.ints();
     const auto valid = src.valid();
     reserve_for(storage_->ints, new_size);
@@ -534,6 +758,17 @@ void ColumnBlock::add_column(const ColumnBlock &column) {
     const auto codes = storage_->remap(src);
     reserve_for(storage_->string_codes, new_size);
     storage_->string_codes.insert(storage_->string_codes.end(), codes.begin(), codes.end());
+    break;
+  }
+  case ColumnType::Object:
+    storage_->objects.insert(storage_->objects.end(), src.storage_->objects.begin() + src.offset_,
+                             src.storage_->objects.begin() + src.offset_ + rows);
+    break;
+  default: {
+    const auto bytes = src.numeric_bytes();
+    const auto mask = src.valid();
+    storage_->numeric.insert(storage_->numeric.end(), bytes.begin(), bytes.end());
+    storage_->valid.insert(storage_->valid.end(), mask.begin(), mask.end());
     break;
   }
   }
@@ -559,7 +794,8 @@ void ColumnBlock::replace_column(size_t index, const ColumnBlock &column) {
     break;
   }
   case ColumnType::Int64:
-  case ColumnType::DateTime: {
+  case ColumnType::DateTime:
+  case ColumnType::Duration: {
     const auto values = src.ints();
     const auto valid = src.valid();
     std::copy(values.begin(), values.end(), storage_->ints.begin() + offset);
@@ -569,6 +805,18 @@ void ColumnBlock::replace_column(size_t index, const ColumnBlock &column) {
   case ColumnType::String: {
     const auto codes = storage_->remap(src);
     std::copy(codes.begin(), codes.end(), storage_->string_codes.begin() + offset);
+    break;
+  }
+  case ColumnType::Object:
+    std::copy_n(src.storage_->objects.begin() + src.offset_, num_rows_,
+                storage_->objects.begin() + offset);
+    break;
+  default: {
+    const auto bytes = src.numeric_bytes();
+    const auto mask = src.valid();
+    std::copy(bytes.begin(), bytes.end(),
+              storage_->numeric.begin() + offset * column_type_size(type_));
+    std::copy(mask.begin(), mask.end(), storage_->valid.begin() + offset);
     break;
   }
   }
@@ -593,6 +841,7 @@ void ColumnBlock::drop_column(size_t index) {
     break;
   case ColumnType::Int64:
   case ColumnType::DateTime:
+  case ColumnType::Duration:
     if (index + 1 != num_columns_) {
       std::move(storage_->ints.begin() + last, storage_->ints.end(), storage_->ints.begin() + dst);
       std::move(storage_->valid.begin() + last, storage_->valid.end(),
@@ -607,6 +856,24 @@ void ColumnBlock::drop_column(size_t index) {
                 storage_->string_codes.begin() + dst);
     storage_->string_codes.resize(last);
     break;
+  case ColumnType::Object:
+    if (index + 1 != num_columns_)
+      std::move(storage_->objects.begin() + last, storage_->objects.end(),
+                storage_->objects.begin() + dst);
+    storage_->objects.resize(last);
+    break;
+  default: {
+    const size_t width = column_type_size(type_);
+    if (index + 1 != num_columns_) {
+      std::move(storage_->numeric.begin() + last * width, storage_->numeric.end(),
+                storage_->numeric.begin() + dst * width);
+      std::move(storage_->valid.begin() + last, storage_->valid.end(),
+                storage_->valid.begin() + dst);
+    }
+    storage_->numeric.resize(last * width);
+    storage_->valid.resize(last);
+    break;
+  }
   }
   --num_columns_;
 }
@@ -636,7 +903,8 @@ ColumnBlock ColumnBlock::merge(const std::vector<ColumnBlock> &blocks) {
         break;
       }
       case ColumnType::Int64:
-      case ColumnType::DateTime: {
+      case ColumnType::DateTime:
+      case ColumnType::Duration: {
         const auto values = block.ints();
         const auto mask = block.valid();
         std::copy(values.begin(), values.end(), result.storage_->ints.begin() + offset);
@@ -646,6 +914,18 @@ ColumnBlock ColumnBlock::merge(const std::vector<ColumnBlock> &blocks) {
       case ColumnType::String: {
         const auto codes = result.storage_->remap(block);
         std::copy(codes.begin(), codes.end(), result.storage_->string_codes.begin() + offset);
+        break;
+      }
+      case ColumnType::Object:
+        std::copy_n(block.storage_->objects.begin() + block.offset_, count,
+                    result.storage_->objects.begin() + offset);
+        break;
+      default: {
+        const auto bytes = block.numeric_bytes();
+        const auto mask = block.valid();
+        std::copy(bytes.begin(), bytes.end(),
+                  result.storage_->numeric.begin() + offset * column_type_size(type));
+        std::copy(mask.begin(), mask.end(), result.storage_->valid.begin() + offset);
         break;
       }
       }
@@ -670,6 +950,7 @@ ColumnBlock ColumnBlock::take(const std::vector<size_t> &rows) const {
         break;
       case ColumnType::Int64:
       case ColumnType::DateTime:
+      case ColumnType::Duration:
         result.storage_->ints[dst] = storage_->ints[src];
         result.storage_->valid[dst] = storage_->valid[src];
         break;
@@ -677,6 +958,16 @@ ColumnBlock ColumnBlock::take(const std::vector<size_t> &rows) const {
         const int32_t code = storage_->string_codes[src];
         if (code != missing_string)
           result.storage_->string_codes[dst] = result.storage_->intern(storage_->string_for(code));
+        break;
+      }
+      case ColumnType::Object:
+        result.storage_->objects[dst] = storage_->objects[src];
+        break;
+      default: {
+        const size_t width = column_type_size(type_);
+        std::copy_n(storage_->numeric.begin() + src * width, width,
+                    result.storage_->numeric.begin() + dst * width);
+        result.storage_->valid[dst] = storage_->valid[src];
         break;
       }
       }
@@ -693,44 +984,71 @@ ColumnBlock ColumnBlock::cast(ColumnType type) const {
     for (size_t row = 0; row < num_rows_; ++row) {
       if (is_null(row, column))
         continue;
-      const size_t src = index_of(row, column);
       const size_t dst = column * num_rows_ + row;
-      switch (type) {
-      case ColumnType::String:
-        result.storage_->string_codes[dst] = result.storage_->encode(get(row, column));
-        break;
-      case ColumnType::Float64:
-        if (type_ == ColumnType::String) {
-          const auto &str = storage_->string_for(storage_->string_codes[src]);
-          double d;
-          if (!parse_double(str, &d))
-            throw std::invalid_argument("Unable to convert '" + str + "' into a float.");
-          result.storage_->doubles[dst] = d;
+      Value value = get(row, column);
+      if (type == ColumnType::String) {
+        result.storage_->string_codes[dst] = result.storage_->encode(value);
+        continue;
+      }
+      if (type == ColumnType::Object) {
+        result.storage_->objects[dst] = value;
+        continue;
+      }
+      const auto conversion_error = [&]() {
+        return std::invalid_argument("Unable to convert '" + value_to_string(value) + "' into " +
+                                     column_type_name(type) + ".");
+      };
+      if (const auto *str = std::get_if<std::string>(&value)) {
+        std::string_view text = *str;
+        if (type == ColumnType::Duration && text.ends_with("ns"))
+          text.remove_suffix(2);
+        if (type == ColumnType::DateTime || type == ColumnType::Duration ||
+            type == ColumnType::Int64) {
+          int64_t integer;
+          if (type == ColumnType::DateTime ? !parse_timestamp(text, &integer)
+                                           : !parse_int64(text, &integer))
+            throw conversion_error();
+          value = integer;
+        } else if (type == ColumnType::UINT64) {
+          uint64_t integer;
+          const auto parsed = std::from_chars(text.data(), text.data() + text.size(), integer);
+          if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
+            throw conversion_error();
+          value = integer;
         } else {
-          result.storage_->doubles[dst] = static_cast<double>(storage_->ints[src]);
+          double number;
+          if (!parse_double(text, &number))
+            throw conversion_error();
+          value = number;
         }
-        break;
-      case ColumnType::Int64:
-      case ColumnType::DateTime:
-        if (type_ == ColumnType::String) {
-          const auto &str = storage_->string_for(storage_->string_codes[src]);
-          int64_t v;
-          if (type == ColumnType::DateTime ? !parse_timestamp(str, &v) : !parse_int64(str, &v))
-            throw std::invalid_argument("Unable to convert '" + str + "' into " +
-                                        std::string(column_type_name(type)) + ".");
-          result.storage_->ints[dst] = v;
-        } else if (type_ == ColumnType::Float64) {
-          const double d = storage_->doubles[src];
-          const double minimum = static_cast<double>(std::numeric_limits<int64_t>::min());
-          if (!std::isfinite(d) || std::floor(d) != d || d < minimum || d >= -minimum)
-            throw std::invalid_argument("Unable to convert " + format_double(d) + " into " +
-                                        std::string(column_type_name(type)) + ".");
-          result.storage_->ints[dst] = static_cast<int64_t>(d);
+      } else if (const auto *timestamp = std::get_if<Timestamp>(&value)) {
+        value = timestamp->ns();
+      } else if (const auto *duration = std::get_if<Duration>(&value)) {
+        value = duration->ns();
+      }
+      const auto number = value_as_complex(value);
+      if (type == ColumnType::Float64) {
+        if (number.imag() != 0)
+          throw conversion_error();
+        result.storage_->doubles[dst] = static_cast<double>(number.real());
+      } else if (type == ColumnType::Int64 || type == ColumnType::DateTime ||
+                 type == ColumnType::Duration) {
+        if (const auto *integer = std::get_if<int64_t>(&value)) {
+          result.storage_->ints[dst] = *integer;
+        } else if (const auto *integer = std::get_if<uint64_t>(&value)) {
+          if (*integer > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+            throw conversion_error();
+          result.storage_->ints[dst] = static_cast<int64_t>(*integer);
         } else {
-          result.storage_->ints[dst] = storage_->ints[src];
+          const auto d = number.real();
+          if (number.imag() != 0 || !std::isfinite(d) || std::floor(d) != d ||
+              d < -std::ldexp(1.0L, 63) || d >= std::ldexp(1.0L, 63))
+            throw conversion_error();
+          result.storage_->ints[dst] = static_cast<int64_t>(d);
         }
         result.storage_->valid[dst] = 1;
-        break;
+      } else {
+        result.set_numeric(dst, value);
       }
     }
   }
@@ -750,6 +1068,7 @@ int ColumnBlock::compare(size_t i, size_t j) const {
                : (storage_->doubles[a] > storage_->doubles[b] ? 1 : 0);
   case ColumnType::Int64:
   case ColumnType::DateTime:
+  case ColumnType::Duration:
     return storage_->ints[a] < storage_->ints[b] ? -1
                                                  : (storage_->ints[a] > storage_->ints[b] ? 1 : 0);
   case ColumnType::String: {
@@ -757,8 +1076,9 @@ int ColumnBlock::compare(size_t i, size_t j) const {
                       .compare(storage_->string_for(storage_->string_codes[b]));
     return c < 0 ? -1 : (c > 0 ? 1 : 0);
   }
+  default:
+    return compare_values(get(i), get(j));
   }
-  throw std::logic_error("Invalid ColumnBlock type.");
 }
 
 size_t ColumnBlock::factorize(std::vector<int64_t> *codes) const {
@@ -789,7 +1109,8 @@ size_t ColumnBlock::factorize(std::vector<int64_t> *codes) const {
     break;
   }
   case ColumnType::Int64:
-  case ColumnType::DateTime: {
+  case ColumnType::DateTime:
+  case ColumnType::Duration: {
     const auto values = ints();
     const auto mask = valid();
     std::unordered_map<int64_t, int64_t> map;
@@ -814,6 +1135,21 @@ size_t ColumnBlock::factorize(std::vector<int64_t> *codes) const {
         continue;
       }
       auto [it, inserted] = map.try_emplace(values[i], next);
+      if (inserted)
+        ++next;
+      (*codes)[i] = it->second;
+    }
+    break;
+  }
+  default: {
+    const auto less = [](const Value &a, const Value &b) { return compare_values(a, b) < 0; };
+    std::map<Value, int64_t, decltype(less)> map(less);
+    for (size_t i = 0; i < num_rows_; ++i) {
+      if (is_null(i)) {
+        handle_null(i);
+        continue;
+      }
+      auto [it, inserted] = map.try_emplace(get(i), next);
       if (inserted)
         ++next;
       (*codes)[i] = it->second;

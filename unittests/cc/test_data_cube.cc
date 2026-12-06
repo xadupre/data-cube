@@ -99,6 +99,109 @@ TEST(Value, Compare) {
   EXPECT_GT(compare_values(std::nan(""), 1.0), 0);
   EXPECT_EQ("1.0", format_double(1.0));
   EXPECT_EQ("1e-05", format_double(1e-5));
+  const auto top = std::numeric_limits<uint64_t>::max();
+  EXPECT_LT(compare_values(top - 1, top), 0);
+  EXPECT_LT(compare_values(top, std::ldexp(1.0, 64)), 0);
+  EXPECT_GT(compare_values(top, std::numeric_limits<int64_t>::max()), 0);
+  EXPECT_LT(compare_values(int64_t{-1}, top), 0);
+  EXPECT_EQ(compare_values(true, uint64_t{1}), 0);
+  EXPECT_GT(compare_values(std::complex<double>{1, 1}, int64_t{1}), 0);
+  EXPECT_LT(compare_values(uint64_t{1}, 1.5), 0);
+}
+
+TEST(ColumnBlock, TemporalReductions) {
+  constexpr int64_t base = 1'735'689'600'000'000'000;
+  const auto stamps = ColumnBlock::from_timestamps({base + 4, 0, base + 1}, {1, 0, 1});
+  const std::vector<size_t> rows{0, 1, 2};
+  EXPECT_EQ(Value(Timestamp{base + 1}), aggregate(stamps, rows, "min"));
+  EXPECT_EQ(Value(Timestamp{base + 4}), aggregate(stamps, rows, "max"));
+  EXPECT_EQ(Value(Timestamp{base + 2}), aggregate(stamps, rows, "mean"));
+  EXPECT_EQ(Value(Timestamp{base + 2}), aggregate(stamps, rows, "median"));
+  EXPECT_EQ(Value(Duration{2}), aggregate(stamps, rows, "std"));
+  EXPECT_THROW(aggregate(stamps, rows, "sum"), std::invalid_argument);
+  const auto missing = aggregate_groups(stamps, {{1}}, "mean");
+  EXPECT_EQ(ColumnType::DateTime, missing.type());
+  EXPECT_TRUE(missing.is_null(0));
+
+  const auto elapsed = ColumnBlock::from_durations({-5, 0, 2}, {1, 0, 1});
+  EXPECT_EQ(Value(Duration{-3}), aggregate(elapsed, rows, "sum"));
+  EXPECT_EQ(Value(Duration{-1}), aggregate(elapsed, rows, "mean"));
+  EXPECT_EQ(Value(Duration{-1}), aggregate(elapsed, rows, "median"));
+  EXPECT_EQ(Value(Duration{}), aggregate(elapsed, {1}, "sum"));
+  EXPECT_EQ(Value(int64_t{2}), aggregate(elapsed, rows, "nunique"));
+  EXPECT_LT(compare_values(Duration{0}, std::monostate{}), 0);
+
+  constexpr int64_t top = std::numeric_limits<int64_t>::max();
+  const auto large = ColumnBlock::from_durations({top, top, -top});
+  EXPECT_EQ(Value(Duration{top}), aggregate(large, rows, "sum"));
+  EXPECT_EQ(Value(Duration{top}), aggregate(large, {0, 1}, "mean"));
+  EXPECT_THROW(aggregate(large, {0, 1}, "sum"), std::overflow_error);
+}
+
+TEST(ColumnBlock, TemporalStandardDeviationIsPermutationStable) {
+  const std::vector<std::vector<int64_t>> permutations = {
+      {0, 0, 2, 0}, {0, 2, 0, 0}, {2, 0, 0, 0}, {0, 0, 0, 2}};
+  constexpr int64_t base = 1'735'689'600'000'000'000;
+  for (const auto &values : permutations) {
+    EXPECT_EQ(Value(Duration{1}),
+              aggregate(ColumnBlock::from_durations(values), {0, 1, 2, 3}, "std"));
+    std::vector<int64_t> timestamps;
+    timestamps.reserve(values.size());
+    for (int64_t value : values)
+      timestamps.push_back(base + value);
+    EXPECT_EQ(Value(Duration{1}),
+              aggregate(ColumnBlock::from_timestamps(timestamps), {0, 1, 2, 3}, "std"));
+  }
+}
+
+TEST(ColumnBlock, DurationStorage) {
+  auto column = ColumnBlock::from_durations({-5, 0, -5}, {1, 0, 1});
+  EXPECT_EQ(1u, column.null_count());
+  EXPECT_EQ((std::vector<uint8_t>{1, 0, 1}),
+            (std::vector<uint8_t>(column.valid().begin(), column.valid().end())));
+  Table table;
+  table.add_column("a", column);
+  table.add_column("b", column);
+  table.consolidate();
+  ASSERT_EQ(1u, table.blocks(ColumnType::Duration).size());
+  EXPECT_EQ(2u, table.blocks(ColumnType::Duration).front().num_columns());
+  column.set(0, Duration{4});
+  EXPECT_EQ(Value(Duration{-5}), table.column("a").get(0));
+  const auto combined = Table::concat({table, table}).column("a");
+  EXPECT_EQ(ColumnType::Duration, combined.type());
+  EXPECT_EQ(Value(Duration{-5}), combined.get(3));
+  EXPECT_TRUE(combined.is_null(4));
+  EXPECT_EQ(Value(Duration{-5}),
+            combined.cast(ColumnType::String).cast(ColumnType::Duration).get(0));
+}
+
+TEST(ColumnBlock, StringDictionaryTemporalConversions) {
+  const auto durations = ColumnBlock::from_durations({-5, 0, -5, 2}, {1, 0, 1, 1});
+  const auto encoded = durations.cast(ColumnType::String);
+  EXPECT_EQ(2u, encoded.string_dictionary_size());
+  EXPECT_TRUE(encoded.is_null(1));
+  const auto decoded = encoded.cast(ColumnType::Duration);
+  EXPECT_EQ(Value(Duration{-5}), decoded.get(0));
+  EXPECT_TRUE(decoded.is_null(1));
+  EXPECT_EQ(Value(Duration{-5}), decoded.get(2));
+  EXPECT_EQ(Value(Duration{2}), decoded.get(3));
+
+  const auto strings = ColumnBlock::from_strings({"2", "2ns", "invalid"}, {1, 1, 0});
+  const auto parsed = strings.cast(ColumnType::Duration);
+  EXPECT_EQ(Value(Duration{2}), parsed.get(0));
+  EXPECT_EQ(Value(Duration{2}), parsed.get(1));
+  EXPECT_TRUE(parsed.is_null(2));
+  EXPECT_THROW(ColumnBlock::from_strings({"2nss"}).cast(ColumnType::Duration),
+               std::invalid_argument);
+
+  constexpr int64_t base = 1'735'689'600'000'000'000;
+  const auto timestamps = ColumnBlock::from_timestamps({base, 0, base}, {1, 0, 1});
+  const auto dates = timestamps.cast(ColumnType::String);
+  EXPECT_EQ(1u, dates.string_dictionary_size());
+  const auto restored = dates.cast(ColumnType::DateTime);
+  EXPECT_EQ(Value(Timestamp{base}), restored.get(0));
+  EXPECT_TRUE(restored.is_null(1));
+  EXPECT_EQ(Value(Timestamp{base}), restored.get(2));
 }
 
 TEST(ColumnBlock, Promotion) {
@@ -112,6 +215,102 @@ TEST(ColumnBlock, Promotion) {
   c.push_back(std::string("x"));
   EXPECT_EQ(ColumnType::String, c.type());
   EXPECT_EQ((std::vector<std::string>{"1.0", "2.5", "", "x"}), strings(c));
+}
+
+TEST(ColumnBlock, AllNumericStorageOperations) {
+  for (int id = 1; id <= 28; ++id) {
+    const auto type = static_cast<ColumnType>(id);
+    if (!column_type_is_numeric(type))
+      continue;
+    SCOPED_TRACE(column_type_name(type));
+    ColumnBlock block(type, 3, 2);
+    for (size_t c = 0; c < 2; ++c) {
+      block.set(0, c, int64_t{1});
+      block.set(2, c, int64_t{1});
+    }
+    EXPECT_EQ(type, block.type());
+    EXPECT_EQ(2u, block.null_count());
+    auto snapshot = block.column(1);
+    snapshot.set(0, Value{});
+    EXPECT_FALSE(block.is_null(0, 1));
+    auto taken = block.take({2, 1, 0});
+    taken.replace_column(0, snapshot);
+    EXPECT_TRUE(taken.is_null(0, 0));
+    taken.drop_column(0);
+    EXPECT_FALSE(taken.is_null(0));
+    taken.append(snapshot);
+    EXPECT_EQ(6u, taken.size());
+    EXPECT_TRUE(taken.is_null(3));
+    EXPECT_EQ(type, taken.type());
+    auto restored = ColumnBlock::from_numeric(type, block.column(0).numeric_bytes(), {1, 0, 1});
+    EXPECT_EQ(block.column(0).numeric_bytes(), restored.numeric_bytes());
+    EXPECT_TRUE(restored.is_null(1));
+    const auto result = aggregate_groups(restored, {{0, 2}, {1}}, "min");
+    EXPECT_EQ(type, result.type());
+    EXPECT_TRUE(result.is_null(1));
+    EXPECT_EQ(2.0L, value_as_complex(aggregate(restored, {0, 1, 2}, "sum")).real());
+    Table table;
+    table.add_block({"a", "b"}, block);
+    table.add_column("c", snapshot);
+    table.consolidate();
+    ASSERT_EQ(1u, table.blocks(type).size());
+    EXPECT_EQ(3u, table.blocks(type).front().num_columns());
+    EXPECT_TRUE(table.column("c").is_null(0));
+  }
+}
+
+TEST(ColumnBlock, ExactIntegerObjectCasts) {
+  const int64_t maximum = std::numeric_limits<int64_t>::max();
+  const auto column = ColumnBlock::from_int64({maximum, -maximum});
+  const auto mixed = column.cast(ColumnType::Object);
+  EXPECT_EQ(Value(maximum), mixed.cast(ColumnType::Int64).get(0));
+  EXPECT_EQ(Value(Timestamp{maximum}), mixed.cast(ColumnType::DateTime).get(0));
+  const auto positive = ColumnBlock::from_int64({maximum}).cast(ColumnType::UINT64);
+  EXPECT_EQ(Value(static_cast<uint64_t>(maximum)), positive.get(0));
+  ColumnBlock target(ColumnType::UINT64, 1);
+  target.set(0, maximum);
+  EXPECT_EQ(positive.get(0), target.get(0));
+}
+
+TEST(ColumnBlock, SignedIntegerSumAllowsCancellationWithoutOverflow) {
+  const int64_t maximum = std::numeric_limits<int64_t>::max();
+  const auto forward = ColumnBlock::from_int64({maximum, 1, -1});
+  const auto reordered = ColumnBlock::from_int64({maximum, -1, 1});
+  EXPECT_EQ(Value(maximum), aggregate(forward, {0, 1, 2}, "sum"));
+  EXPECT_EQ(Value(maximum), aggregate(reordered, {0, 1, 2}, "sum"));
+  EXPECT_THROW(aggregate(ColumnBlock::from_int64({maximum, 1}), {0, 1}, "sum"),
+               std::overflow_error);
+  const int64_t minimum = std::numeric_limits<int64_t>::min();
+  EXPECT_EQ(Value(minimum), aggregate(ColumnBlock::from_int64({minimum, -1, 1}), {0, 1, 2}, "sum"));
+}
+
+TEST(Frame, StackPreservesMixedTemporalScalars) {
+  constexpr int64_t large = 9'007'199'254'740'993;
+  Frame frame;
+  frame.index_names = {"row"};
+  frame.index = {ColumnBlock::from_int64({0, 1})};
+  frame.column_names = {"METRICS"};
+  frame.columns = {ColumnBlock::from_strings({"score", "elapsed", "finished"})};
+  frame.data = {ColumnBlock::from_doubles({2.0, std::nan("")}),
+                ColumnBlock::from_durations({large, 0}, {1, 0}),
+                ColumnBlock::from_timestamps({large, 0}, {1, 0})};
+  const auto stacked = frame.stack("METRICS");
+  ASSERT_EQ(1u, stacked.data.size());
+  const auto &values = stacked.data[0];
+  EXPECT_EQ(ColumnType::Object, values.type());
+  EXPECT_EQ(Value(2.0), values.get(0));
+  EXPECT_EQ(Value(Duration{large}), values.get(1));
+  EXPECT_EQ(Value(Timestamp{large}), values.get(2));
+  EXPECT_EQ(3u, values.null_count());
+  auto copy = values;
+  copy.set(1, Duration{-3});
+  EXPECT_EQ(Value(Duration{large}), values.get(1));
+  EXPECT_EQ(Value(Duration{-3}), copy.get(1));
+  Table table;
+  table.add_column("mixed", values);
+  const auto combined = Table::concat({table, table}).column("mixed");
+  EXPECT_EQ(ColumnType::Object, combined.type());
+  EXPECT_EQ(Value(Duration{large}), combined.get(7));
 }
 
 TEST(ColumnBlock, Factorize) {

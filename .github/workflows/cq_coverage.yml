@@ -61,7 +61,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcovr
-          python -m pip install "cmake>=3.26" "nanobind>=2.4" "numpy>=2.0" "pandas>=2.2" \
+          python -m pip install "cmake>=3.26" "nanobind>=2.4" "numpy>=2.0" "pandas>=2.2" "ml_dtypes>=0.5.4" \
             setuptools openpyxl matplotlib pytest "pytest-cov==7.1.0"
 
       - name: Build with GCC coverage and run C++ unit tests

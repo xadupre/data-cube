@@ -4,6 +4,7 @@
  */
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/complex.h>
 #include <nanobind/stl/function.h>
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/optional.h>
@@ -82,11 +83,72 @@ NB_MODULE(_cubepy, m) {
   // objects still alive at interpreter shutdown are expected.
   nb::set_leak_warnings(false);
 
-  nb::enum_<ColumnType>(m, "ColumnType", "Physical type of a column.")
-      .value("Int64", ColumnType::Int64)
+  auto column_types = nb::enum_<ColumnType>(m, "ColumnType", "Physical type of a column.");
+  column_types.value("Int64", ColumnType::Int64)
       .value("Float64", ColumnType::Float64)
       .value("String", ColumnType::String)
-      .value("DateTime", ColumnType::DateTime);
+      .value("DateTime", ColumnType::DateTime)
+      .value("Duration", ColumnType::Duration)
+      .value("Object", ColumnType::Object)
+      .value("UNDEFINED", ColumnType::UNDEFINED)
+      .value("FLOAT", ColumnType::FLOAT)
+      .value("UINT8", ColumnType::UINT8)
+      .value("INT8", ColumnType::INT8)
+      .value("UINT16", ColumnType::UINT16)
+      .value("INT16", ColumnType::INT16)
+      .value("INT32", ColumnType::INT32)
+      .value("BOOL", ColumnType::BOOL)
+      .value("FLOAT16", ColumnType::FLOAT16)
+      .value("UINT32", ColumnType::UINT32)
+      .value("UINT64", ColumnType::UINT64)
+      .value("COMPLEX64", ColumnType::COMPLEX64)
+      .value("COMPLEX128", ColumnType::COMPLEX128)
+      .value("BFLOAT16", ColumnType::BFLOAT16)
+      .value("FLOAT8E4M3FN", ColumnType::FLOAT8E4M3FN)
+      .value("FLOAT8E4M3FNUZ", ColumnType::FLOAT8E4M3FNUZ)
+      .value("FLOAT8E5M2", ColumnType::FLOAT8E5M2)
+      .value("FLOAT8E5M2FNUZ", ColumnType::FLOAT8E5M2FNUZ)
+      .value("UINT4", ColumnType::UINT4)
+      .value("INT4", ColumnType::INT4)
+      .value("FLOAT4E2M1", ColumnType::FLOAT4E2M1)
+      .value("FLOAT8E8M0", ColumnType::FLOAT8E8M0)
+      .value("UINT2", ColumnType::UINT2)
+      .value("INT2", ColumnType::INT2)
+      .value("FLOAT6E2M3", ColumnType::FLOAT6E2M3)
+      .value("FLOAT6E3M2", ColumnType::FLOAT6E3M2);
+  for (const auto &[alias, name] : {std::pair{"INT64", "Int64"},
+                                    {"DOUBLE", "Float64"},
+                                    {"STRING", "String"},
+                                    {"TIMESTAMP", "DateTime"},
+                                    {"DURATION", "Duration"},
+                                    {"OBJECT", "Object"},
+                                    {"Undefined", "UNDEFINED"},
+                                    {"Float32", "FLOAT"},
+                                    {"UInt8", "UINT8"},
+                                    {"Int8", "INT8"},
+                                    {"UInt16", "UINT16"},
+                                    {"Int16", "INT16"},
+                                    {"Int32", "INT32"},
+                                    {"Bool", "BOOL"},
+                                    {"Float16", "FLOAT16"},
+                                    {"UInt32", "UINT32"},
+                                    {"UInt64", "UINT64"},
+                                    {"Complex64", "COMPLEX64"},
+                                    {"Complex128", "COMPLEX128"},
+                                    {"BFloat16", "BFLOAT16"},
+                                    {"Float8E4M3FN", "FLOAT8E4M3FN"},
+                                    {"Float8E4M3FNUZ", "FLOAT8E4M3FNUZ"},
+                                    {"Float8E5M2", "FLOAT8E5M2"},
+                                    {"Float8E5M2FNUZ", "FLOAT8E5M2FNUZ"},
+                                    {"UInt4", "UINT4"},
+                                    {"Int4", "INT4"},
+                                    {"Float4E2M1", "FLOAT4E2M1"},
+                                    {"Float8E8M0", "FLOAT8E8M0"},
+                                    {"UInt2", "UINT2"},
+                                    {"Int2", "INT2"},
+                                    {"Float6E2M3", "FLOAT6E2M3"},
+                                    {"Float6E3M2", "FLOAT6E3M2"}})
+    column_types.attr(alias) = column_types.attr(name);
 
   nb::enum_<HighLightKind>(m, "HighLightKind", "Codes to highlight values.")
       .value("NONE", HighLightKind::NONE)
@@ -95,15 +157,32 @@ NB_MODULE(_cubepy, m) {
 
   nb::class_<Timestamp>(m, "Timestamp", "Naive timestamp, nanoseconds since 1970-01-01 00:00:00.")
       .def(nb::init<>())
+      .def(nb::init<int64_t>(), "ns"_a)
+      .def_prop_rw(
+          "ns", &Timestamp::ns, [](Timestamp &t, int64_t ns) { t = Timestamp{ns}; },
+          "Nanoseconds since the epoch.")
       .def(
-          "__init__", [](Timestamp *t, int64_t ns) { new (t) Timestamp{ns}; }, "ns"_a)
-      .def_rw("ns", &Timestamp::ns, "Nanoseconds since the epoch.")
-      .def("__eq__", [](const Timestamp &a, const Timestamp &b) { return a.ns == b.ns; })
-      .def("__lt__", [](const Timestamp &a, const Timestamp &b) { return a.ns < b.ns; })
-      .def("__hash__", [](const Timestamp &a) { return std::hash<int64_t>()(a.ns); })
-      .def("__str__", [](const Timestamp &a) { return format_timestamp(a.ns); })
+          "__eq__", [](const Timestamp &a, const Timestamp &b) { return a == b; },
+          nb::is_operator())
+      .def(
+          "__lt__", [](const Timestamp &a, const Timestamp &b) { return a < b; }, nb::is_operator())
+      .def("__hash__", [](const Timestamp &a) { return std::hash<int64_t>()(a.ns()); })
+      .def("__str__", [](const Timestamp &a) { return format_timestamp(a.ns()); })
       .def("__repr__",
-           [](const Timestamp &a) { return "Timestamp('" + format_timestamp(a.ns) + "')"; });
+           [](const Timestamp &a) { return "Timestamp('" + format_timestamp(a.ns()) + "')"; });
+
+  nb::class_<Duration>(m, "Duration", "Elapsed time in nanoseconds.")
+      .def(nb::init<>())
+      .def(nb::init<int64_t>(), "ns"_a)
+      .def_prop_ro("ns", &Duration::ns)
+      .def(
+          "__eq__", [](const Duration &a, const Duration &b) { return a == b; }, nb::is_operator())
+      .def(
+          "__lt__", [](const Duration &a, const Duration &b) { return a < b; }, nb::is_operator())
+      .def("__hash__", [](const Duration &a) { return std::hash<int64_t>()(a.ns()); })
+      .def("__str__", [](const Duration &a) { return value_to_string(a); })
+      .def("__repr__",
+           [](const Duration &a) { return "Duration(" + std::to_string(a.ns()) + ")"; });
 
   nb::class_<ColumnBlock>(m, "ColumnBlock", "Homogeneous columns in contiguous column-major order.")
       .def(nb::init<>())
@@ -130,6 +209,12 @@ NB_MODULE(_cubepy, m) {
           "ns"_a, "valid"_a = nb::none(),
           "Creates a timestamp column (nanoseconds since the epoch).")
       .def_static(
+          "from_durations",
+          [](const InputArray<int64_t> &a, const std::optional<InputArray<uint8_t>> &mask) {
+            return ColumnBlock::from_durations(from_array<int64_t>(a), from_mask(mask));
+          },
+          "ns"_a, "valid"_a = nb::none(), "Creates a duration column (nanoseconds).")
+      .def_static(
           "from_strings",
           [](const std::vector<std::optional<std::string>> &values) {
             std::vector<std::string> s(values.size());
@@ -145,7 +230,17 @@ NB_MODULE(_cubepy, m) {
           "values"_a, "Creates a string column, None are missing values.")
       .def_static("from_values", &ColumnBlock::from_values, "values"_a,
                   "Creates a column from a list of values, the type is inferred.")
-      .def_static("full", &ColumnBlock::full, "n"_a, "value"_a,
+      .def_static(
+          "from_numeric",
+          [](ColumnType type, const InputArray<uint8_t> &bytes,
+             const std::optional<InputArray<uint8_t>> &mask) {
+            return ColumnBlock::from_numeric(type, from_array(bytes), from_mask(mask));
+          },
+          "type"_a, "bytes"_a, "valid"_a = nb::none(),
+          "Creates a numeric column from native-endian bytes, one byte per sub-byte cell.")
+      .def("to_numeric_bytes", [](const ColumnBlock &c) { return to_array(c.numeric_bytes()); })
+      .def_prop_ro("is_numeric", &ColumnBlock::is_numeric)
+      .def_static("full", &ColumnBlock::full, "n"_a, "value"_a.none(),
                   "Creates a column of n identical values.")
       .def_prop_ro("type", &ColumnBlock::type, "Common type of the columns.")
       .def_prop_ro("num_rows", &ColumnBlock::num_rows, "Number of rows.")
@@ -164,13 +259,13 @@ NB_MODULE(_cubepy, m) {
           "row"_a, "column"_a, "Returns a value at (row, column).")
       .def(
           "set", [](ColumnBlock &c, size_t row, const Value &value) { c.set(row, value); }, "row"_a,
-          "value"_a, "Sets a value in a single-column block.")
+          "value"_a.none(), "Sets a value in a single-column block.")
       .def(
           "set",
           [](ColumnBlock &c, size_t row, size_t column, const Value &value) {
             c.set(row, column, value);
           },
-          "row"_a, "column"_a, "value"_a, "Sets a value at (row, column).")
+          "row"_a, "column"_a, "value"_a.none(), "Sets a value at (row, column).")
       .def("column", &ColumnBlock::column, "index"_a, "Returns a single-column snapshot.")
       .def("add_column", &ColumnBlock::add_column, "column"_a, "Appends a column of the same type.")
       .def("replace_column", &ColumnBlock::replace_column, "index"_a, "column"_a,
@@ -200,13 +295,14 @@ NB_MODULE(_cubepy, m) {
       .def(
           "to_int64",
           [](const ColumnBlock &c) {
-            if (c.type() == ColumnType::Int64 || c.type() == ColumnType::DateTime) {
+            if (c.type() == ColumnType::Int64 || c.type() == ColumnType::DateTime ||
+                c.type() == ColumnType::Duration) {
               const auto values = c.ints();
               return to_array(std::vector<int64_t>(values.begin(), values.end()));
             }
-            throw nb::type_error("to_int64 only works for int64 and datetime columns.");
+            throw nb::type_error("to_int64 only works for int64, datetime and duration columns.");
           },
-          "Returns the flat column-major integer storage (int64 or datetime).")
+          "Returns the flat column-major integer storage (int64, datetime or duration).")
       .def(
           "valid",
           [](const ColumnBlock &c) {

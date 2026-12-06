@@ -16,7 +16,7 @@ Or from the sources:
 
     git clone https://github.com/xadupre/data-cube.git
     cd data-cube
-    python -m pip install nanobind numpy pandas cmake
+    python -m pip install nanobind numpy pandas ml_dtypes cmake
     # builds the extension inside the source tree
     python setup.py build_ext --inplace
     export PYTHONPATH=$(pwd)
