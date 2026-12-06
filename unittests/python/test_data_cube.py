@@ -109,6 +109,13 @@ class TestColumnBlock(unittest.TestCase):
         self.assertEqual(ColumnType.COMPLEX128, sequence.type)
         self.assertEqual(4 + 6j, aggregate(sequence, [0, 1], "sum"))
         self.assertEqual(2 + 3j, aggregate(sequence, [0, 1], "mean"))
+        sequence = to_column([np.complex64(1 + 2j), None])
+        self.assertEqual(ColumnType.COMPLEX64, sequence.type)
+        self.assertEqual([1 + 2j, None], sequence.to_list())
+        np.testing.assert_array_equal(
+            np.array([1 + 2j, np.nan + 1j * np.nan], dtype=np.complex64),
+            column_to_numpy(sequence),
+        )
 
     def test_numeric_byteorder_and_strides(self):
         for dtype in (">i2", ">f4", ">c16"):
