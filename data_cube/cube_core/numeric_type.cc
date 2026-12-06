@@ -283,7 +283,7 @@ unsigned encode_binary(BinaryFormat format, long double value) {
     return format.unsigned_zero ? 0 : sign;
 
   int exponent;
-  std::frexp(magnitude, &exponent);
+  (void)std::frexp(magnitude, &exponent);
   --exponent;
   const int min_exponent = 1 - format.bias;
   const int quantum_exponent = std::max(exponent, min_exponent) - format.mantissa;
@@ -324,7 +324,7 @@ template <typename T> T narrow_float(long double value) {
   // Quantize before casting so the result does not depend on the active fenv.
   const long double magnitude = std::fabs(value);
   int exponent;
-  std::frexp(magnitude, &exponent);
+  (void)std::frexp(magnitude, &exponent);
   const int quantum_exponent =
       std::max(exponent, std::numeric_limits<T>::min_exponent) - std::numeric_limits<T>::digits;
   const long double scaled = std::ldexp(magnitude, -quantum_exponent);
