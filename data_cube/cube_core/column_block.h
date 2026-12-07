@@ -126,8 +126,10 @@ public:
   std::span<const int32_t> string_codes() const;
   /// Number of unique strings in the backing dictionary, including unused entries.
   size_t string_dictionary_size() const;
-  /// Contiguous validity mask in column-major order (Int64, DateTime or Duration).
+  /// Contiguous validity mask in column-major order, empty for unmasked types.
   std::span<const uint8_t> valid() const;
+  /// Borrowed native-endian bytes for byte-backed numeric types; empty otherwise.
+  std::span<const uint8_t> numeric_storage() const;
   /// Native-endian numeric bytes (sub-byte types use one byte per cell internally).
   std::vector<uint8_t> numeric_bytes() const;
 

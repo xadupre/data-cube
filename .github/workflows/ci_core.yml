@@ -86,6 +86,10 @@ jobs:
             -DDATA_CUBE_BUILD_TESTS=ON -DDATA_CUBE_HARDENING=ON -DCMAKE_INSTALL_PREFIX="$prefix"
           cmake --build build/cpp --config Release --parallel
           ctest --test-dir build/cpp -C Release --output-on-failure
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            cmake -S data_compute_cpu -B build/cpu-fma -DCMAKE_CXX_FLAGS=-mfma
+            cmake --build build/cpu-fma --target data_compute_cpu --parallel
+          fi
           cmake --install build/cpp --config Release
           cmake -S unittests/consumer -B build/consumer -DCMAKE_PREFIX_PATH="$prefix"
           cmake --build build/consumer --config Release

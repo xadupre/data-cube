@@ -187,7 +187,7 @@ std::vector<uint8_t> ColumnBlock::numeric_bytes() const {
     else if (type_ == ColumnType::Float64)
       std::memcpy(result.data(), doubles().data(), count);
     else
-      std::copy_n(storage_->numeric.begin() + offset_ * width, count, result.begin());
+      std::copy_n(numeric_storage().begin(), count, result.begin());
   }
   return result;
 }
@@ -322,6 +322,14 @@ std::span<const uint8_t> ColumnBlock::valid() const {
       type_ != ColumnType::Duration && !uses_numeric_bytes())
     return {};
   return std::span<const uint8_t>(storage_->valid).subspan(offset_, num_rows_ * num_columns_);
+}
+
+std::span<const uint8_t> ColumnBlock::numeric_storage() const {
+  if (!uses_numeric_bytes())
+    return {};
+  const size_t width = column_type_size(type_);
+  return std::span<const uint8_t>(storage_->numeric)
+      .subspan(offset_ * width, num_rows_ * num_columns_ * width);
 }
 
 void ColumnBlock::detach() {

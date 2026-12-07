@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.26)
+project(benchmark_moments LANGUAGES CXX)
+
+find_package(data_cube CONFIG REQUIRED)
+add_executable(benchmark_moments main.cc)
+target_link_libraries(benchmark_moments PRIVATE data_cube::lib_data_cube)
+if(TARGET data_cube::data_compute_cpu)
+  target_link_libraries(benchmark_moments PRIVATE data_cube::data_compute_cpu)
+  target_compile_definitions(benchmark_moments PRIVATE DATA_CUBE_HAS_CPU_MOMENTS)
+endif()

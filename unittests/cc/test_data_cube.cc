@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -10,6 +11,37 @@
 #include "cube_core/stats.h"
 
 using namespace data_cube;
+
+TEST(FloatMoments, GroupedColumnSlicesAndMissingValues) {
+  const std::vector<float> values{99, 1, 2, 99, 4, std::numeric_limits<float>::quiet_NaN(), 8};
+  std::vector<uint8_t> bytes(values.size() * sizeof(float));
+  std::memcpy(bytes.data(), values.data(), bytes.size());
+  auto float32 =
+      ColumnBlock::from_numeric(ColumnType::FLOAT, std::move(bytes), {1, 1, 1, 0, 1, 1, 1});
+  auto float64 = ColumnBlock::from_doubles({99, 1, 2, NAN, 4, NAN, 8});
+  for (auto block : {float32, float64}) {
+    const auto source = block;
+    block.set(1, 999.0);
+    block.add_column(source);
+    const auto slice = block.column(1);
+    const std::vector<std::vector<size_t>> groups{{6, 3, 1, 5, 4}, {1, 2, 3, 4}, {}, {5}, {2}};
+    const auto mean = aggregate_groups(slice, groups, "mean");
+    const auto var = aggregate_groups(slice, groups, "var");
+    const auto stddev = aggregate_groups(slice, groups, "std");
+    EXPECT_EQ(mean.type(), ColumnType::Float64);
+    EXPECT_EQ(var.type(), ColumnType::Float64);
+    EXPECT_EQ(stddev.type(), ColumnType::Float64);
+    EXPECT_DOUBLE_EQ(mean.double_at(0), 13.0 / 3);
+    EXPECT_DOUBLE_EQ(var.double_at(1), 7.0 / 3);
+    EXPECT_DOUBLE_EQ(stddev.double_at(1), std::sqrt(7.0 / 3));
+    EXPECT_TRUE(mean.is_null(2));
+    EXPECT_TRUE(mean.is_null(3));
+    EXPECT_DOUBLE_EQ(mean.double_at(4), 2);
+    EXPECT_TRUE(var.is_null(4));
+    EXPECT_TRUE(stddev.is_null(4));
+    EXPECT_THROW(aggregate(slice, {6, 1, 2, 7}, "mean"), std::out_of_range);
+  }
+}
 
 namespace {
 

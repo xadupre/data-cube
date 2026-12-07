@@ -1,0 +1,91 @@
+#include "data_compute_cpu/moments.h"
+
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <string_view>
+#include <vector>
+
+using namespace data_compute_cpu;
+
+namespace {
+
+void require(bool condition, const char *message) {
+  if (!condition) {
+    std::cerr << message << '\n';
+    std::exit(1);
+  }
+}
+
+bool equal(long double a, long double b, long double tolerance = 0) {
+  return a == b || (std::isnan(a) && std::isnan(b)) ||
+         (std::isfinite(a) && std::isfinite(b) && std::abs(a - b) <= std::abs(b) * tolerance);
+}
+
+template <typename Float> Moments compare(ColumnView<Float> column, Rows rows) {
+  const auto scalar = moments(column, rows, true, Dispatch::Scalar);
+  const auto selected = moments(column, rows);
+  require(scalar.backend == Backend::Scalar, "explicit scalar dispatch");
+  require(selected.backend == moments_backend(rows.size()), "automatic dispatch");
+  require(selected.count == scalar.count && equal(selected.mean, scalar.mean),
+          "count and ordered wide mean must match exactly");
+  require(equal(selected.sample_variance, scalar.sample_variance),
+          "ordered wide sample variance must match exactly");
+  const auto only_mean = moments(column, rows, false);
+  require(only_mean.count == selected.count && equal(only_mean.mean, selected.mean) &&
+              std::isnan(only_mean.sample_variance),
+          "mean-only path");
+  return selected;
+}
+
+template <typename Float> void test() {
+  constexpr auto nan = std::numeric_limits<Float>::quiet_NaN();
+  constexpr auto inf = std::numeric_limits<Float>::infinity();
+  constexpr auto max = std::numeric_limits<Float>::max();
+  constexpr auto tiny = std::numeric_limits<Float>::min();
+  const Float base = std::ldexp(Float{1}, std::numeric_limits<Float>::digits);
+  const Float next = std::nextafter(base, inf);
+  const std::array<Float, 13> values{99, 1, 2, nan, 3, 4, 5, 6, inf, max, tiny, base, next};
+  const auto column = ColumnView<Float>::from_values(values);
+  auto result = compare(column, Rows::contiguous(1, 5));
+  require(result.count == 4 && result.mean == 2.5L && equal(result.sample_variance, 5.0L / 3),
+          "known sample variance, nonzero offset, missing cell and tail");
+  const std::array<size_t, 5> indexed{5, 2, 5, 4, 3};
+  const std::array<uint8_t, 13> mask{1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+  result = compare(ColumnView<Float>::from_values(values, mask), Rows::indexed(indexed));
+  require(result.count == 3 && equal(result.mean, 11.0L / 3) &&
+              equal(result.sample_variance, 1.0L / 3, 8 * std::numeric_limits<double>::epsilon()),
+          "indexed rows, duplicates, validity mask and NaN");
+  require(compare(column, Rows::indexed({})).count == 0, "empty");
+  require(compare(column, Rows::contiguous(2, 1)).count == 1, "singleton");
+  const std::array<size_t, 4> all_missing{3, 3, 3, 3};
+  require(compare(column, Rows::indexed(all_missing)).count == 0, "all missing AVX batch");
+  require(std::isnan(compare(column, Rows::contiguous(6, 5)).sample_variance), "infinity");
+
+  for (const auto data : {std::array<Float, 5>{max, -max, max, -max, 1},
+                          std::array<Float, 5>{tiny, -tiny, tiny, -tiny, 0},
+                          std::array<Float, 5>{base, base, base, base, next},
+                          std::array<Float, 5>{max, 1, -max, 2, 3}}) {
+    compare(ColumnView<Float>::from_values(data), Rows::contiguous(0, data.size()));
+  }
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  const auto backend = moments_backend(4);
+  if (argc == 2 && std::string_view(argv[1]) == "--require-avx")
+    require(backend == Backend::Avx, "AVX was required but not selected");
+  std::cout << "Automatic backend: " << (backend == Backend::Avx ? "AVX" : "scalar") << '\n';
+  test<float>();
+  test<double>();
+  // Double-rounded centered squares of 1 land on the wrong side of a tie
+  // when added repeatedly to the much larger accumulated sum.
+  std::vector<double> ties{0x1p32, -0x1p31, -0x1p31};
+  ties.insert(ties.end(), 65536, 1);
+  ties.push_back(-65536);
+  ties.push_back(-65541 * 0x1p-55);
+  compare(ColumnView<double>::from_values(ties), Rows::contiguous(0, ties.size()));
+}

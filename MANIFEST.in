@@ -2,3 +2,4 @@ recursive-include unittests *.py *.cc
 include LICENSE README.md CHANGELOGS.md CMakeLists.txt
 recursive-include cmake *
 recursive-include data_cube *.h *.cc
+recursive-include data_compute_cpu CMakeLists.txt *.h *.cc

@@ -65,6 +65,11 @@ endfunction()
 
 include(GNUInstallDirs)
 
+add_subdirectory(data_compute_cpu)
+if(DATA_CUBE_BUILD_TESTS OR DATA_COMPUTE_CPU_BUILD_TESTS)
+  enable_testing()
+endif()
+
 # C++ library.
 set(DATA_CUBE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data_cube")
 file(GLOB DATA_CUBE_CORE_HEADERS CONFIGURE_DEPENDS "${DATA_CUBE_SOURCE_DIR}/cube_core/*.h")
@@ -72,6 +77,7 @@ file(GLOB DATA_CUBE_CORE_SOURCES CONFIGURE_DEPENDS "${DATA_CUBE_SOURCE_DIR}/cube
 
 add_library(lib_data_cube STATIC ${DATA_CUBE_CORE_HEADERS} ${DATA_CUBE_CORE_SOURCES})
 add_library(data_cube::lib_data_cube ALIAS lib_data_cube)
+target_link_libraries(lib_data_cube PRIVATE data_compute_cpu)
 target_include_directories(lib_data_cube PUBLIC
   $<BUILD_INTERFACE:${DATA_CUBE_SOURCE_DIR}>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/data_cube>)
@@ -132,6 +138,7 @@ if(DATA_CUBE_BUILD_FUZZERS)
   set(DATA_CUBE_FUZZER_SANITIZERS "address" CACHE STRING
       "Comma-separated sanitizer list for the fuzz harnesses (in addition to 'fuzzer').")
   add_library(lib_data_cube_fuzz STATIC ${DATA_CUBE_CORE_HEADERS} ${DATA_CUBE_CORE_SOURCES})
+  target_link_libraries(lib_data_cube_fuzz PRIVATE data_compute_cpu)
   target_include_directories(lib_data_cube_fuzz PUBLIC "${DATA_CUBE_SOURCE_DIR}")
   target_compile_features(lib_data_cube_fuzz PUBLIC cxx_std_20)
   target_compile_options(lib_data_cube_fuzz PRIVATE
@@ -149,7 +156,6 @@ if(DATA_CUBE_BUILD_FUZZERS)
 endif()
 
 if(DATA_CUBE_BUILD_TESTS)
-  enable_testing()
   if(NOT TARGET GTest::gtest_main)
     find_package(GTest QUIET)
     if(NOT GTest_FOUND)
@@ -178,13 +184,15 @@ endif()
 # Installation of the C++ library.
 if(DATA_CUBE_INSTALL)
   include(CMakePackageConfigHelpers)
-  install(TARGETS lib_data_cube
+  install(TARGETS lib_data_cube data_compute_cpu
     EXPORT data_cubeTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(FILES ${DATA_CUBE_CORE_HEADERS}
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/data_cube/cube_core)
+  install(DIRECTORY data_compute_cpu/include/data_compute_cpu
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
   install(EXPORT data_cubeTargets
     FILE data_cubeTargets.cmake
     NAMESPACE data_cube::
