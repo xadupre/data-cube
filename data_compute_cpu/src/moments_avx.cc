@@ -12,7 +12,7 @@
 #define AVX_ENTRY __declspec(noinline)
 #else
 // Per-function targeting also permits Apple universal builds (this file is empty on ARM).
-#define AVX_TARGET __attribute__((target("avx,no-fma")))
+#define AVX_TARGET __attribute__((target("avx")))
 #define AVX_ENTRY __attribute__((noinline)) AVX_TARGET
 #endif
 

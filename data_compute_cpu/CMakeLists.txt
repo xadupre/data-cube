@@ -20,6 +20,12 @@ if(DATA_COMPUTE_CPU_ENABLE_AVX AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|MSVC
   target_sources(data_compute_cpu PRIVATE src/moments_avx.cc)
   target_compile_definitions(data_compute_cpu PRIVATE DATA_COMPUTE_CPU_ENABLE_AVX)
   set_source_files_properties(src/moments_avx.cc PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+  # Disabling FMA in the target attribute conflicts with FMA-enabled baselines.
+  if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set_source_files_properties(src/moments_avx.cc PROPERTIES COMPILE_OPTIONS "/clang:-ffp-contract=off")
+  elseif(NOT MSVC)
+    set_source_files_properties(src/moments_avx.cc PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  endif()
 endif()
 
 if(DATA_COMPUTE_CPU_BUILD_TESTS OR DATA_CUBE_BUILD_TESTS)
