@@ -1,6 +1,8 @@
 name: Build Release Wheels
 
 on:
+  pull_request:
+    branches: ["main"]
   workflow_dispatch:
     inputs:
       tag:
@@ -102,7 +104,9 @@ jobs:
 
   publish_wheels:
     name: Publish wheels to GitHub Release
-    if: github.ref_type == 'tag' || inputs.tag != ''
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.ref_type == 'tag' || inputs.tag != '')
     needs: [build_wheels, build_sdist]
     runs-on: ubuntu-latest
     permissions:
