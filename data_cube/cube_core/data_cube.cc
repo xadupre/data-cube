@@ -805,20 +805,16 @@ Frame DataCube::describe() const {
     if (count == 0)
       continue;
     cells[3][i] = static_cast<int64_t>(count);
-    std::vector<size_t> rows;
-    for (size_t r = 0; r < c.size(); ++r)
-      if (!c.is_null(r))
-        rows.push_back(r);
     const int64_t n_values = static_cast<int64_t>(count_distinct_non_null(c));
     if (c.is_numeric()) {
-      cells[4][i] = aggregate(c, rows, "min");
-      cells[5][i] = aggregate(c, rows, "max");
-      cells[6][i] = aggregate(c, rows, "mean");
-      cells[7][i] = aggregate(c, rows, "sum");
+      cells[4][i] = aggregate_column(c, "min");
+      cells[5][i] = aggregate_column(c, "max");
+      cells[6][i] = aggregate_column(c, "mean");
+      cells[7][i] = aggregate_column(c, "sum");
       cells[8][i] = n_values;
     } else if (kind == "time") {
-      const std::string mi = value_to_string(aggregate(c, rows, "min"));
-      const std::string mx = value_to_string(aggregate(c, rows, "max"));
+      const std::string mi = value_to_string(aggregate_column(c, "min"));
+      const std::string mx = value_to_string(aggregate_column(c, "max"));
       cells[4][i] = mi;
       cells[5][i] = mx;
       cells[8][i] = n_values;
@@ -827,8 +823,9 @@ Frame DataCube::describe() const {
       cells[8][i] = n_values;
       if (n_values < 20) {
         std::set<std::string> unique;
-        for (size_t r : rows)
-          unique.insert(value_to_string(c.get(r)));
+        for (size_t r = 0; r < c.size(); ++r)
+          if (!c.is_null(r))
+            unique.insert(value_to_string(c.get(r)));
         std::string s;
         for (const auto &u : unique)
           s += (s.empty() ? "" : ",") + u;

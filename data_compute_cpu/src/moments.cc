@@ -31,18 +31,11 @@ bool cpu_has_avx() {
 }
 #endif
 
-template <typename Float>
-Moments reduce(ColumnView<Float> column, Rows rows, bool variance, Dispatch dispatch) {
-#ifdef DATA_COMPUTE_CPU_X86_AVX
-  if (moments_backend(rows.size(), dispatch) == Backend::Avx)
-    return detail::avx_moments(column, rows, variance);
-#else
-  (void)dispatch;
-#endif
+template <typename Column> Moments reduce_scalar(Column column, Rows rows, bool variance) {
   Moments result{0, detail::missing, detail::missing, Backend::Scalar};
   long double sum = 0;
   for (size_t i = 0; i < rows.size(); ++i) {
-    const auto x = detail::read(column, rows[i]);
+    const auto x = column[rows[i]];
     if (!std::isnan(x)) {
       sum += x;
       ++result.count;
@@ -54,6 +47,17 @@ Moments reduce(ColumnView<Float> column, Rows rows, bool variance, Dispatch disp
     result.sample_variance = detail::scalar_squares(column, rows, result.mean) /
                              static_cast<long double>(result.count - 1);
   return result;
+}
+
+template <typename Float>
+Moments reduce(ColumnView<Float> column, Rows rows, bool variance, Dispatch dispatch) {
+#ifdef DATA_COMPUTE_CPU_X86_AVX
+  if (moments_backend(rows.size(), dispatch) == Backend::Avx)
+    return detail::avx_moments(column, rows, variance);
+#else
+  (void)dispatch;
+#endif
+  return reduce_scalar(column, rows, variance);
 }
 
 } // namespace
@@ -78,6 +82,10 @@ Moments moments(ColumnView<float> column, Rows rows, bool variance, Dispatch dis
 
 Moments moments(ColumnView<double> column, Rows rows, bool variance, Dispatch dispatch) {
   return reduce(column, rows, variance, dispatch);
+}
+
+Moments moments(Float16View column, Rows rows, bool variance) {
+  return reduce_scalar(column, rows, variance);
 }
 
 } // namespace data_compute_cpu

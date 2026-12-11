@@ -74,6 +74,31 @@ pixi run -e dev test
 
 On macOS, Pixi uses the system Apple Clang and requires Xcode Command Line Tools.
 
+## Reduction benchmark
+
+After building the Python extension in place, run:
+
+```bash
+python -m pip install polars  # only needed for the benchmark
+PYTHONPATH=. python examples/benchmark_reductions.py --rows 1000 100000
+```
+
+The benchmark compares 12 scalar column reductions in data-cube, pandas,
+NumPy and Polars on `float16`, `float32` and `float64` inputs, with and without
+missing data. Use `--dtype float16` to run just the half-precision cases.
+It checks that results agree before timing, ignores missing values
+except for `size`, and uses sample variance and standard deviation (`ddof=1`).
+Polars receives nulls in place of NaNs. On `float16` inputs, pandas, NumPy and
+Polars use pre-widened `float32` values for `sum`, `mean`, `var` and `std` to
+avoid overflow in half-precision reductions; data-cube reads `float16` directly.
+Polars versions without a `Float16` dtype use `float32` for the other operations
+as well. Floating-point results are compared with a tolerance.
+
+The tables report median microseconds per call. Column construction and
+correctness checks are outside the timed region. Data-cube uses
+`ColumnBlock.reduce()` directly on each column, without creating row indices.
+Use `--repeat` and `--number` to adjust the samples and calls per sample.
+
 ## Organisation
 
 - `data_cube/cube_core`: C++ library (columns, tables, CSV reader, frames, `DataCube`),

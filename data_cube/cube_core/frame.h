@@ -101,6 +101,9 @@ public:
 Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
                 const std::string &aggregation);
 
+/// Aggregates all rows of a single column without constructing row indices (see aggregate).
+Value aggregate_column(const ColumnBlock &column, const std::string &aggregation);
+
 /// Aggregates each group, preserving the temporal result type even when all results are missing.
 ColumnBlock aggregate_groups(const ColumnBlock &column,
                              const std::vector<std::vector<size_t>> &groups,
