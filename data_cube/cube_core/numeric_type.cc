@@ -1,4 +1,5 @@
 #include "cube_core/numeric_type.h"
+#include "data_compute_cpu/float16.h"
 
 #include <algorithm>
 #include <cmath>
@@ -445,6 +446,8 @@ std::complex<long double> decode_numeric(ColumnType type, std::span<const uint8_
       value -= 1 << bits;
     return {static_cast<long double>(value), 0};
   }
+  case ColumnType::Float16:
+    return {data_compute_cpu::float16_to_float(load<uint16_t>(source)), 0};
   case ColumnType::Float32:
     return {load<float>(source), 0};
   case ColumnType::Float64:

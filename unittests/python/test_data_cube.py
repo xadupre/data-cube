@@ -92,6 +92,7 @@ class TestColumnBlock(unittest.TestCase):
         column.set(1, None)
         self.assertEqual(2**64 - 2, column_to_numpy(column)[0])
         self.assertEqual(2**64 - 2, aggregate(column, [0, 1], "sum"))
+        self.assertEqual(2**64 - 2, column.reduce("sum"))
         with self.assertRaises(OverflowError):
             aggregate(to_column(values), [0, 1], "sum")
         with self.assertRaises(OverflowError):
@@ -116,6 +117,32 @@ class TestColumnBlock(unittest.TestCase):
             np.array([1 + 2j, np.nan + 1j * np.nan], dtype=np.complex64),
             column_to_numpy(sequence),
         )
+
+    def test_reduce_full_column(self):
+        for dtype in ("float16", "float32", "float64"):
+            with self.subTest(dtype=dtype):
+                column = to_column(np.array([np.nan, 4, 99, 1, 2, 2, np.nan], dtype=dtype))
+                column.set(2, None)
+                self.assertEqual(4, column.reduce("first"))
+                self.assertEqual(2, column.reduce("last"))
+                self.assertEqual(7, column.reduce("size"))
+                self.assertEqual(3, column.reduce("nunique"))
+                self.assertEqual(9, column.reduce("sum"))
+                self.assertAlmostEqual(19 / 12, column.reduce("var"))
+                all_missing = to_column(np.array([np.nan], dtype=dtype))
+                self.assertEqual(0, all_missing.reduce("count"))
+                self.assertIsNone(all_missing.reduce("min"))
+                self.assertTrue(np.isnan(all_missing.reduce("mean")))
+        with self.assertRaisesRegex(ValueError, "requires a single-column block"):
+            ColumnBlock(ColumnType.Float64, 3, 2).reduce("size")
+        with self.assertRaisesRegex(ValueError, "Unsupported aggregation"):
+            column.reduce("missing_operation")
+
+    def test_float16_reduce_widens_arithmetic(self):
+        column = to_column(np.array([65504, 65504, np.nan, 0], dtype="float16"))
+        self.assertEqual(131008, column.reduce("sum"))
+        self.assertEqual(131008 / 3, column.reduce("mean"))
+        self.assertEqual(65504**2 / 3, column.reduce("var"))
 
     def test_numeric_byteorder_and_strides(self):
         for dtype in (">i2", ">f4", ">c16"):

@@ -43,6 +43,26 @@ TEST(FloatMoments, GroupedColumnSlicesAndMissingValues) {
   }
 }
 
+TEST(FloatReductions, IndexedDuplicatesAndMissingCells) {
+  const std::vector<float> values{NAN, -0.0f, 0.0f, 99, 4, -INFINITY, INFINITY};
+  std::vector<uint8_t> bytes(values.size() * sizeof(float));
+  std::memcpy(bytes.data(), values.data(), bytes.size());
+  const auto column =
+      ColumnBlock::from_numeric(ColumnType::FLOAT, std::move(bytes), {1, 1, 1, 0, 1, 1, 1});
+
+  const std::vector<size_t> rows{3, 0, 4, 2, 1, 4};
+  EXPECT_EQ(Value(8.0), aggregate(column, rows, "sum"));
+  EXPECT_EQ(Value(2.0), aggregate(column, rows, "median"));
+  EXPECT_EQ(Value(int64_t{4}), aggregate(column, rows, "count"));
+  EXPECT_EQ(Value(int64_t{2}), aggregate(column, rows, "nunique"));
+  EXPECT_FALSE(std::signbit(std::get<double>(aggregate(column, rows, "min"))));
+  EXPECT_TRUE(std::signbit(std::get<double>(aggregate_column(column, "first"))));
+  EXPECT_EQ(Value(-std::numeric_limits<double>::infinity()), aggregate_column(column, "min"));
+  EXPECT_EQ(Value(std::numeric_limits<double>::infinity()), aggregate_column(column, "max"));
+  EXPECT_TRUE(std::isnan(std::get<double>(aggregate(column, {5, 6}, "median"))));
+  EXPECT_THROW(aggregate(column, {1, values.size()}, "first"), std::out_of_range);
+}
+
 namespace {
 
 const char *kCsv1 = "date,version_python,version_transformers,model_name,model_exporter,"
