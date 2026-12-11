@@ -32,6 +32,8 @@ Frame
 
 .. doxygenfunction:: data_cube::aggregate
 
+.. doxygenfunction:: data_cube::aggregate_column
+
 DataCube
 ++++++++
 

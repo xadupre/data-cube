@@ -94,15 +94,16 @@ CPU reductions
 
 The standalone CMake target ``data_compute_cpu::data_compute_cpu`` has no
 dependency on the cube, Python or pandas. Its public header,
-``data_compute_cpu/moments.h``, takes a borrowed native-endian ``ColumnView``, an
-optional byte validity mask and a ``Rows`` selection. The caller owns the
-buffers and must keep them alive and supply in-bounds rows. ``cube_core`` owns
+``data_compute_cpu/moments.h``, takes a borrowed native-endian ``ColumnView``
+or ``Float16View``, an optional byte validity mask and a ``Rows`` selection.
+The caller owns the buffers and must keep them alive and supply in-bounds rows. ``cube_core`` owns
 group membership, detects contiguous row ranges and maps the numeric result to
 the existing float64 output of ``mean``, ``var`` and ``std``. It borrows the
 buffer and mask from the selected ``ColumnBlock`` without materializing a list
 of ``Value`` objects. Indexed groups keep their original row order and only
-pack four values at a time on the AVX path. Other dtypes keep their original
-reduction paths.
+pack four values at a time on the AVX path. Float16 uses the scalar backend and
+widens each binary16 value exactly as it is read, without converting the whole
+column. Other dtypes keep their original reduction paths.
 
 Both backends ignore NaNs and masked cells (not infinities). The mean uses the
 original ordered ``long double`` accumulation. Unlike the population moments
@@ -132,6 +133,9 @@ To build and test the kernels independently:
 
 Use a separate build directory with ``-DDATA_COMPUTE_CPU_ENABLE_AVX=OFF`` to
 test an automatic scalar-only build.
+
+For a Python comparison with pandas, NumPy and Polars, see
+:ref:`l-plot-benchmark-reductions`.
 
 Grouped benchmark
 ~~~~~~~~~~~~~~~~~

@@ -33,8 +33,8 @@ template <typename Float> AVX_TARGET __m256d load(ColumnView<Float> column, Rows
     }
   }
   // AVX has no gather instruction. Pack just one register from the selected rows.
-  return _mm256_setr_pd(read(column, rows[i]), read(column, rows[i + 1]), read(column, rows[i + 2]),
-                        read(column, rows[i + 3]));
+  return _mm256_setr_pd(column[rows[i]], column[rows[i + 1]], column[rows[i + 2]],
+                        column[rows[i + 3]]);
 }
 
 template <typename Float>
@@ -56,7 +56,7 @@ AVX_TARGET Moments reduce_avx(ColumnView<Float> column, Rows rows, bool variance
     }
   }
   for (size_t i = end; i < rows.size(); ++i) {
-    const auto x = read(column, rows[i]);
+    const auto x = column[rows[i]];
     if (!std::isnan(x)) {
       sum += x;
       ++result.count;

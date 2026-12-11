@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <string_view>
@@ -72,6 +73,38 @@ template <typename Float> void test() {
   }
 }
 
+void test_float16() {
+  const std::array<uint16_t, 8> codes{0x8000, 0x0001, 0x8001, 0x7d01,
+                                      0x7c00, 0x4000, 0x4400, 0x3c00};
+  const std::array<float, 8> values{-0.0f,
+                                    0x1p-24f,
+                                    -0x1p-24f,
+                                    std::numeric_limits<float>::quiet_NaN(),
+                                    std::numeric_limits<float>::infinity(),
+                                    2,
+                                    4,
+                                    1};
+  const std::array<uint8_t, 8> mask{1, 1, 1, 1, 0, 1, 1, 1};
+  alignas(uint16_t) std::array<std::byte, sizeof(uint16_t) * codes.size() + 1> storage;
+  std::memcpy(storage.data() + 1, codes.data(), storage.size() - 1);
+  const Float16View column{std::span(storage).subspan(1), mask};
+  const std::array<size_t, 6> indexed{0, 2, 3, 4, 5, 5};
+  for (const auto rows :
+       {Rows::contiguous(0, codes.size()), Rows::indexed(indexed), Rows::contiguous(4, 1)}) {
+    const auto expected =
+        moments(ColumnView<float>::from_values(values, mask), rows, true, Dispatch::Scalar);
+    const auto actual = moments(column, rows);
+    require(actual.backend == Backend::Scalar && actual.count == expected.count &&
+                equal(actual.mean, expected.mean) &&
+                equal(actual.sample_variance, expected.sample_variance),
+            "binary16 moments must match the widened float32 reference");
+  }
+  require(std::signbit(column[0]) && column[1] == values[1] && column[2] == values[2],
+          "binary16 signed zero and subnormals");
+  const Float16View unmasked{column.bytes};
+  require(std::isnan(unmasked[3]) && std::isinf(unmasked[4]), "binary16 NaN and infinity");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -81,6 +114,7 @@ int main(int argc, char **argv) {
   std::cout << "Automatic backend: " << (backend == Backend::Avx ? "AVX" : "scalar") << '\n';
   test<float>();
   test<double>();
+  test_float16();
   // Double-rounded centered squares of 1 land on the wrong side of a tie
   // when added repeatedly to the much larger accumulated sum.
   std::vector<double> ties{0x1p32, -0x1p31, -0x1p31};

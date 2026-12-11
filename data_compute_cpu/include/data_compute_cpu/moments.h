@@ -2,7 +2,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <span>
+
+#include "data_compute_cpu/float16.h"
 
 namespace data_compute_cpu {
 
@@ -15,6 +19,30 @@ template <typename Float> struct ColumnView {
   static ColumnView from_values(std::span<const Float> values,
                                 std::span<const uint8_t> valid = {}) {
     return {std::as_bytes(values), valid};
+  }
+
+  /// Reads an in-bounds value, returning NaN for a masked cell.
+  Float operator[](size_t row) const {
+    if (!valid.empty() && valid[row] == 0)
+      return std::numeric_limits<Float>::quiet_NaN();
+    Float value;
+    std::memcpy(&value, bytes.data() + row * sizeof(Float), sizeof(Float));
+    return value;
+  }
+};
+
+/// Borrowed native-endian IEEE binary16 cells with an optional byte validity mask.
+struct Float16View {
+  std::span<const std::byte> bytes;
+  std::span<const uint8_t> valid = {};
+
+  /// Widens an in-bounds value exactly, returning NaN for a masked cell.
+  float operator[](size_t row) const {
+    if (!valid.empty() && valid[row] == 0)
+      return std::numeric_limits<float>::quiet_NaN();
+    uint16_t code;
+    std::memcpy(&code, bytes.data() + row * sizeof(code), sizeof(code));
+    return float16_to_float(code);
   }
 };
 
@@ -47,7 +75,7 @@ struct Moments {
   Backend backend;
 };
 
-/// Reports the backend selected for a reduction of this many rows (including missing rows).
+/// Reports the float32/float64 backend for this many rows (including missing rows).
 Backend moments_backend(size_t rows, Dispatch dispatch = Dispatch::Automatic);
 
 /// Two-pass, widened moments. Empty selections give NaN; variance is NaN for count < 2.
@@ -56,5 +84,8 @@ Moments moments(ColumnView<float> column, Rows rows, bool variance = true,
                 Dispatch dispatch = Dispatch::Automatic);
 Moments moments(ColumnView<double> column, Rows rows, bool variance = true,
                 Dispatch dispatch = Dispatch::Automatic);
+
+/// Computes the same widened moments over binary16 storage with the scalar backend.
+Moments moments(Float16View column, Rows rows, bool variance = true);
 
 } // namespace data_compute_cpu

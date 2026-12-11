@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -14,6 +15,7 @@
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_set>
 
 namespace data_cube {
@@ -621,42 +623,110 @@ bool is_supported_aggregation(const std::string &aggregation) {
   return names.count(aggregation) > 0;
 }
 
-Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
-                const std::string &aggregation) {
-  if (aggregation == "size")
-    return static_cast<int64_t>(rows.size());
-  if ((column.type() == ColumnType::Float64 || column.type() == ColumnType::FLOAT) &&
-      column.num_columns() == 1 &&
-      (aggregation == "mean" || aggregation == "var" || aggregation == "std")) {
-    const size_t first = rows.empty() ? 0 : rows.front();
-    bool contiguous = true;
-    for (size_t i = 0; i < rows.size(); ++i) {
-      if (rows[i] >= column.num_rows())
-        throw std::out_of_range("ColumnBlock: row or column index out of range.");
-      contiguous = contiguous && rows[i] >= first && rows[i] - first == i;
-    }
-    const auto selection = contiguous ? data_compute_cpu::Rows::contiguous(first, rows.size())
-                                      : data_compute_cpu::Rows::indexed(rows);
+namespace {
+
+using data_compute_cpu::ColumnView;
+using data_compute_cpu::Float16View;
+using data_compute_cpu::Rows;
+
+bool has_native_float_view(const ColumnBlock &column) {
+  return column.num_columns() == 1 &&
+         (column.type() == ColumnType::Float64 || column.type() == ColumnType::Float32 ||
+          column.type() == ColumnType::Float16);
+}
+
+template <typename Column>
+Value aggregate_float(Column column, Rows rows, const std::string &aggregation) {
+  using Float = decltype(column[size_t{0}]);
+  if (aggregation == "mean" || aggregation == "var" || aggregation == "std") {
     const bool variance = aggregation != "mean";
-    const auto result =
-        column.type() == ColumnType::Float64
-            ? data_compute_cpu::moments(
-                  data_compute_cpu::ColumnView<double>::from_values(column.doubles()), selection,
-                  variance)
-            : data_compute_cpu::moments(
-                  data_compute_cpu::ColumnView<float>{std::as_bytes(column.numeric_storage()),
-                                                      column.valid()},
-                  selection, variance);
+    const auto result = data_compute_cpu::moments(column, rows, variance);
     if (!variance)
       return static_cast<double>(result.mean);
     return static_cast<double>(aggregation == "var" ? result.sample_variance
                                                     : std::sqrt(result.sample_variance));
   }
+  if (aggregation == "count") {
+    int64_t count = 0;
+    for (size_t i = 0; i < rows.size(); ++i)
+      count += !std::isnan(column[rows[i]]);
+    return count;
+  }
+  if (aggregation == "sum") {
+    long double sum = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const Float value = column[rows[i]];
+      if (!std::isnan(value))
+        sum += value;
+    }
+    return static_cast<double>(sum);
+  }
+  if (aggregation == "first" || aggregation == "last") {
+    const bool last = aggregation == "last";
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const Float value = column[rows[last ? rows.size() - 1 - i : i]];
+      if (!std::isnan(value))
+        return static_cast<double>(value);
+    }
+    return {};
+  }
+  if (aggregation == "min" || aggregation == "max") {
+    const bool min = aggregation == "min";
+    Float best = std::numeric_limits<Float>::quiet_NaN();
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const Float value = column[rows[i]];
+      if (!std::isnan(value) && (std::isnan(best) || (min ? value < best : value > best)))
+        best = value;
+    }
+    return std::isnan(best) ? Value{} : Value(static_cast<double>(best));
+  }
+  if (aggregation == "nunique") {
+    using Bits = std::conditional_t<sizeof(Float) == sizeof(uint32_t), uint32_t, uint64_t>;
+    std::unordered_set<Bits> unique;
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const Float value = column[rows[i]];
+      if (!std::isnan(value))
+        unique.insert(std::bit_cast<Bits>(value == 0 ? Float{0} : value));
+    }
+    return static_cast<int64_t>(unique.size());
+  }
+  if (aggregation == "median") {
+    std::vector<Float> values;
+    values.reserve(rows.size());
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const Float value = column[rows[i]];
+      if (!std::isnan(value))
+        values.push_back(value);
+    }
+    if (values.empty())
+      return std::numeric_limits<double>::quiet_NaN();
+    const auto mid = values.begin() + values.size() / 2;
+    std::nth_element(values.begin(), mid, values.end());
+    if (values.size() % 2)
+      return static_cast<double>(*mid);
+    const long double lower = *std::max_element(values.begin(), mid), upper = *mid;
+    return static_cast<double>(lower / 2 + upper / 2);
+  }
+  throw std::invalid_argument("Unsupported aggregation '" + aggregation + "'.");
+}
+
+Value aggregate_rows(const ColumnBlock &column, Rows rows, const std::string &aggregation) {
+  if (aggregation == "size")
+    return static_cast<int64_t>(rows.size());
+  if (has_native_float_view(column)) {
+    if (column.type() == ColumnType::Float64)
+      return aggregate_float(ColumnView<double>::from_values(column.doubles()), rows, aggregation);
+    const auto bytes = std::as_bytes(column.numeric_storage());
+    const auto valid = column.valid();
+    if (column.type() == ColumnType::Float16)
+      return aggregate_float(Float16View{bytes, valid}, rows, aggregation);
+    return aggregate_float(ColumnView<float>{bytes, valid}, rows, aggregation);
+  }
   std::vector<size_t> valid;
   valid.reserve(rows.size());
-  for (size_t r : rows)
-    if (!column.is_null(r))
-      valid.push_back(r);
+  for (size_t i = 0; i < rows.size(); ++i)
+    if (!column.is_null(rows[i]))
+      valid.push_back(rows[i]);
   if (aggregation == "count")
     return static_cast<int64_t>(valid.size());
   if (aggregation == "first")
@@ -752,6 +822,30 @@ Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
     throw std::invalid_argument("Aggregation '" + aggregation +
                                 "' is only supported for numerical columns.");
   throw std::invalid_argument("Unsupported aggregation '" + aggregation + "'.");
+}
+
+} // namespace
+
+Value aggregate(const ColumnBlock &column, const std::vector<size_t> &rows,
+                const std::string &aggregation) {
+  if (aggregation != "size" && has_native_float_view(column)) {
+    const size_t first = rows.empty() ? 0 : rows.front();
+    bool contiguous = true;
+    for (size_t i = 0; i < rows.size(); ++i) {
+      if (rows[i] >= column.num_rows())
+        throw std::out_of_range("ColumnBlock: row or column index out of range.");
+      contiguous = contiguous && rows[i] >= first && rows[i] - first == i;
+    }
+    if (contiguous)
+      return aggregate_rows(column, Rows::contiguous(first, rows.size()), aggregation);
+  }
+  return aggregate_rows(column, Rows::indexed(rows), aggregation);
+}
+
+Value aggregate_column(const ColumnBlock &column, const std::string &aggregation) {
+  if (column.num_columns() != 1)
+    throw std::invalid_argument("This operation requires a single-column block.");
+  return aggregate_rows(column, Rows::contiguous(0, column.num_rows()), aggregation);
 }
 
 ColumnBlock aggregate_groups(const ColumnBlock &column,

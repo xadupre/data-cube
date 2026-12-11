@@ -267,6 +267,7 @@ NB_MODULE(_cubepy, m) {
           },
           "row"_a, "column"_a, "value"_a.none(), "Sets a value at (row, column).")
       .def("column", &ColumnBlock::column, "index"_a, "Returns a single-column snapshot.")
+      .def("reduce", &aggregate_column, "aggregation"_a, "Aggregates all rows of a single column.")
       .def("add_column", &ColumnBlock::add_column, "column"_a, "Appends a column of the same type.")
       .def("replace_column", &ColumnBlock::replace_column, "index"_a, "column"_a,
            "Replaces a column of the same type.")
