@@ -710,10 +710,29 @@ Value aggregate_float(Column column, Rows rows, const std::string &aggregation) 
   throw std::invalid_argument("Unsupported aggregation '" + aggregation + "'.");
 }
 
-Value aggregate_rows(const ColumnBlock &column, Rows rows, const std::string &aggregation) {
-  if (aggregation == "size")
-    return static_cast<int64_t>(rows.size());
-  if (has_native_float_view(column)) {
+} // namespace
+
+struct ColumnReduction {
+  static size_t nunique(const ColumnBlock &column, const std::vector<size_t> &rows) {
+    std::vector<int64_t> codes;
+    return column.factorize_rows(&codes, rows.size(), rows.data());
+  }
+
+  static Value native_float(const ColumnBlock &column, Rows rows, const std::string &aggregation) {
+    if (!column.is_contiguous()) {
+      std::vector<size_t> mapped;
+      mapped.reserve(rows.size());
+      for (size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i] >= column.num_rows_)
+          throw std::out_of_range("ColumnBlock: row index out of range.");
+        mapped.push_back(column.physical_row(rows[i]));
+      }
+      ColumnBlock backing = column;
+      backing.num_rows_ = column.stride();
+      backing.physical_rows_ = backing.row_start_ = 0;
+      backing.row_indices_.reset();
+      return native_float(backing, Rows::indexed(mapped), aggregation);
+    }
     if (column.type() == ColumnType::Float64)
       return aggregate_float(ColumnView<double>::from_values(column.doubles()), rows, aggregation);
     const auto bytes = std::as_bytes(column.numeric_storage());
@@ -722,6 +741,15 @@ Value aggregate_rows(const ColumnBlock &column, Rows rows, const std::string &ag
       return aggregate_float(Float16View{bytes, valid}, rows, aggregation);
     return aggregate_float(ColumnView<float>{bytes, valid}, rows, aggregation);
   }
+};
+
+namespace {
+
+Value aggregate_rows(const ColumnBlock &column, Rows rows, const std::string &aggregation) {
+  if (aggregation == "size")
+    return static_cast<int64_t>(rows.size());
+  if (has_native_float_view(column))
+    return ColumnReduction::native_float(column, rows, aggregation);
   std::vector<size_t> valid;
   valid.reserve(rows.size());
   for (size_t i = 0; i < rows.size(); ++i)
@@ -733,11 +761,8 @@ Value aggregate_rows(const ColumnBlock &column, Rows rows, const std::string &ag
     return valid.empty() ? Value() : column.get(valid.front());
   if (aggregation == "last")
     return valid.empty() ? Value() : column.get(valid.back());
-  if (aggregation == "nunique") {
-    std::vector<int64_t> codes;
-    ColumnBlock sub = column.take(valid);
-    return static_cast<int64_t>(sub.factorize(&codes));
-  }
+  if (aggregation == "nunique")
+    return static_cast<int64_t>(ColumnReduction::nunique(column, valid));
   if (aggregation == "min" || aggregation == "max") {
     if (valid.empty())
       return std::monostate{};

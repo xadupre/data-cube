@@ -96,6 +96,32 @@ The same in C++:
     find_package(data_cube CONFIG REQUIRED)
     target_link_libraries(my_target PRIVATE data_cube::lib_data_cube)
 
+Row-filtered subcubes
++++++++++++++++++++++
+
+Use :meth:`data_cube.DataCube.subcube` to select processed rows without copying
+the column buffers. The subcube can build views after the parent is released.
+Positions refer to the loaded cube, not the original input; index sequences keep
+their order and any duplicates. As with the parent cube, pivoting requires
+unique pivot keys unless an aggregation combines them.
+
+.. code-block:: python
+
+    recent_rows = cube.subcube(slice(-2, None))
+    selected_rows = cube.subcube([2, 0])
+    view = recent_rows.view(CubeViewDef(["model_name"], ["time_latency"]))
+    independent = selected_rows.materialize()
+
+In C++, use ``cube.subcube(start, stop)`` for a half-open range or
+``cube.subcube(row_positions)`` for indexed rows. ``materialize()`` copies the
+processed data without rerunning preprocessing. In Python, ``subcube.data``
+also makes a copy when it exports the selected rows to pandas.
+
+Compare construction time and peak resident memory on Linux or macOS by
+running ``python examples/benchmark_subcubes.py subcube`` and
+``python examples/benchmark_subcubes.py clone`` in separate processes. Add
+``--selection indexed`` to measure noncontiguous rows.
+
 Behaviour notes
 +++++++++++++++
 

@@ -36,7 +36,7 @@ public:
     const auto &location = column_order_.at(i);
     return blocks(location.type)[location.block].column(location.index);
   }
-  /// Returns the physical blocks for a type, independently of the logical order.
+  /// Returns blocks for a type in physical column order, with logical rows.
   const std::vector<ColumnBlock> &blocks(ColumnType type) const {
     const auto it = blocks_by_type_.find(type);
     static const std::vector<ColumnBlock> empty;
@@ -68,6 +68,12 @@ public:
   Table select(const std::vector<std::string> &names) const;
   /// Returns a table with the selected rows.
   Table take(const std::vector<size_t> &rows) const;
+  /// Shares backing blocks for the half-open range [start, stop).
+  Table view_rows(size_t start, size_t stop) const;
+  /// Shares backing blocks for the specified positions, in order, allowing duplicates.
+  Table view_rows(std::vector<size_t> rows) const;
+  /// Copies the logical rows into independent storage.
+  Table materialize() const;
   /// Returns a value.
   Value get(size_t row, const std::string &name) const { return column(name).get(row); }
 

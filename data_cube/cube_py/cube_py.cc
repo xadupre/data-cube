@@ -298,7 +298,8 @@ NB_MODULE(_cubepy, m) {
           [](const ColumnBlock &c) {
             if (c.type() == ColumnType::Int64 || c.type() == ColumnType::DateTime ||
                 c.type() == ColumnType::Duration) {
-              const auto values = c.ints();
+              const ColumnBlock block = c.is_contiguous() ? c : c.materialize();
+              const auto values = block.ints();
               return to_array(std::vector<int64_t>(values.begin(), values.end()));
             }
             throw nb::type_error("to_int64 only works for int64, datetime and duration columns.");
@@ -353,6 +354,11 @@ NB_MODULE(_cubepy, m) {
           "Merges blocks of a single type.")
       .def("select", &Table::select, "names"_a, "Returns a subset of columns.")
       .def("take", &Table::take, "rows"_a, "Returns a subset of rows.")
+      .def("view_rows", nb::overload_cast<size_t, size_t>(&Table::view_rows, nb::const_), "start"_a,
+           "stop"_a, "Shares backing blocks for a half-open row range.")
+      .def("view_rows", nb::overload_cast<std::vector<size_t>>(&Table::view_rows, nb::const_),
+           "rows"_a, "Shares backing blocks for the specified rows.")
+      .def("materialize", &Table::materialize, "Copies the rows into independent storage.")
       .def_static("concat", &Table::concat, "tables"_a,
                   "Concatenates tables, missing columns are filled with missing values.")
       .def_static("from_records", &Table::from_records, "rows"_a,
@@ -475,6 +481,12 @@ NB_MODULE(_cubepy, m) {
       .def("describe", &DataCube::describe, "Basic description of all variables.")
       .def("clone", &DataCube::clone, "data"_a = nb::none(), "keys"_a = nb::none(),
            "Makes a copy of the cube.")
+      .def("subcube", nb::overload_cast<size_t, size_t>(&DataCube::subcube, nb::const_), "start"_a,
+           "stop"_a, "Shares the processed data in a half-open row range.")
+      .def("subcube", nb::overload_cast<std::vector<size_t>>(&DataCube::subcube, nb::const_),
+           "rows"_a, "Shares the specified processed rows.")
+      .def("materialize", &DataCube::materialize,
+           "Copies the processed data into independent storage.")
       .def("cube_time", &DataCube::cube_time, "fill_other_dates"_a = false, "threshold"_a = 1.2,
            "Detects changes on the last date.")
       .def(
