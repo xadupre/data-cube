@@ -8,6 +8,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <regex>
 #include <set>
@@ -88,10 +89,13 @@ ColumnBlock to_datetime(const ColumnBlock &c, const std::string &name) {
   case ColumnType::Duration:
     throw std::invalid_argument("Duration column '" + name + "' cannot be used as a date.");
   case ColumnType::Int64: {
-    const auto values = c.ints();
-    const auto valid = c.valid();
-    return ColumnBlock::from_timestamps(std::vector<int64_t>(values.begin(), values.end()),
-                                        std::vector<uint8_t>(valid.begin(), valid.end()));
+    std::vector<int64_t> ns(c.size());
+    std::vector<uint8_t> valid(c.size());
+    for (size_t i = 0; i < c.size(); ++i) {
+      ns[i] = c.int_at(i);
+      valid[i] = !c.is_null(i);
+    }
+    return ColumnBlock::from_timestamps(std::move(ns), std::move(valid));
   }
   case ColumnType::Float64: {
     std::vector<int64_t> ns(c.size(), 0);
@@ -202,6 +206,44 @@ const std::vector<std::string> &DataCube::columns() const {
   return data_.names();
 }
 
+struct DataCube::KeyStats {
+  std::once_flag ready;
+  std::map<std::string, size_t> unique;
+  std::vector<std::string> missing;
+};
+
+void DataCube::compute_key_stats() const {
+  std::call_once(lazy_key_stats_->ready, [&] {
+    std::map<std::string, size_t> unique;
+    std::vector<std::string> missing;
+    std::vector<int64_t> codes;
+    for (const auto &key : keys_time_) {
+      const auto column = data_.column(key);
+      const size_t count = column.factorize(&codes);
+      const bool has_null = column.null_count() != 0;
+      unique.emplace(key, count - (key == time_ && has_null && !dates_collapsed_));
+      if (has_null)
+        missing.push_back(key);
+    }
+    lazy_key_stats_->unique = std::move(unique);
+    lazy_key_stats_->missing = std::move(missing);
+  });
+}
+
+const std::map<std::string, size_t> &DataCube::n_unique_for_key() const {
+  if (!lazy_key_stats_)
+    return n_unique_;
+  compute_key_stats();
+  return lazy_key_stats_->unique;
+}
+
+const std::vector<std::string> &DataCube::keys_with_nans() const {
+  if (!lazy_key_stats_)
+    return keys_with_nans_;
+  compute_key_stats();
+  return lazy_key_stats_->missing;
+}
+
 std::string DataCube::to_string() const {
   if (loaded_)
     return data_.to_string();
@@ -227,6 +269,8 @@ void DataCube::initialize_columns() {
 }
 
 DataCube &DataCube::load(int verbose, const Logger &log) {
+  if (loaded_ && raw_.empty())
+    return *this;
   require(!raw_.empty(), "No data to load.");
   std::vector<Table> pieces;
   pieces.reserve(raw_.size());
@@ -313,6 +357,7 @@ DataCube &DataCube::load(int verbose, const Logger &log) {
   if (verbose && !keys_with_nans_.empty())
     log("[DataCube.load] keys_with_nans=" + join(keys_with_nans_));
 
+  dates_collapsed_ = false;
   if (keep_last_date_) {
     const ColumnBlock &t = data_.column(time_);
     std::optional<Timestamp> mi, mx;
@@ -333,6 +378,7 @@ DataCube &DataCube::load(int verbose, const Logger &log) {
           updated.set(i, *mx);
       n_unique_[time_] = 1 + (t.null_count() > 0 ? 1 : 0);
       data_.add_column(time_, std::move(updated));
+      dates_collapsed_ = true;
     }
   }
   loaded_ = true;
@@ -491,7 +537,7 @@ DropNaResult drop_na(const Table &data, const std::vector<std::string> &key_inde
   if (rows.size() == data.num_rows())
     return res;
   res.changed = true;
-  res.data = data.take(rows);
+  res.data = data.view_rows(std::move(rows));
   auto keep = [&](const std::string &c) {
     if (contains(keep_columns_in_index, c))
       return true;
@@ -591,7 +637,9 @@ Frame DataCube::view(const ViewDef &view_def, int verbose, const Logger &log) co
   auto values = filter_column(view_def.values, values_);
 
   const auto to_fix = intersect(view_def.fix_aggregation_change, keys_no_time_);
-  const Table data_to_process = to_fix.empty() ? data_ : fix_aggregation_change(data_, to_fix);
+  Table data_to_process = lazy_key_stats_ && !to_fix.empty() ? data_.select(data_.names()) : data_;
+  if (!to_fix.empty())
+    data_to_process = fix_aggregation_change(data_to_process, to_fix);
 
   Table data;
   std::vector<std::string> key_index;
@@ -644,9 +692,10 @@ Frame DataCube::view(const ViewDef &view_def, int verbose, const Logger &log) co
   std::vector<std::string> key_columns;
   std::vector<std::string> unique;
   if (view_def.ignore_unique) {
+    const auto &key_sizes = n_unique_for_key();
     for (const auto &k : set_all_keys) {
-      auto it = n_unique_.find(k);
-      if (it != n_unique_.end() && it->second <= 1)
+      auto it = key_sizes.find(k);
+      if (it != key_sizes.end() && it->second <= 1)
         unique.push_back(k);
     }
     const auto &keep_anyway = view_def.keep_columns_in_index;
@@ -856,6 +905,42 @@ DataCube DataCube::clone(std::optional<Table> data,
   DataCube cube({data.has_value() ? std::move(*data) : data_}, time_,
                 keys.has_value() && !keys->empty() ? *keys : keys_no_time_, values_);
   cube.load();
+  return cube;
+}
+
+DataCube DataCube::with_processed_data(Table data) const {
+  DataCube cube({}, time_, {}, {}, {}, recent_, {}, {}, keep_last_date_);
+  cube.dates_collapsed_ = dates_collapsed_;
+  cube.data_ = std::move(data);
+  cube.loaded_ = true;
+  cube.time_ = time_;
+  cube.keys_no_time_ = keys_no_time_;
+  cube.keys_time_ = keys_time_;
+  cube.values_ = values_;
+  cube.ignored_ = ignored_;
+  cube.ignored_keys_ = ignored_keys_;
+  cube.ignored_values_ = ignored_values_;
+  cube.dropped_ = dropped_;
+  return cube;
+}
+
+DataCube DataCube::subcube(size_t start, size_t stop) const {
+  DataCube cube = with_processed_data(data().view_rows(start, stop));
+  cube.lazy_key_stats_ = std::make_shared<KeyStats>();
+  return cube;
+}
+
+DataCube DataCube::subcube(std::vector<size_t> rows) const {
+  DataCube cube = with_processed_data(data().view_rows(std::move(rows)));
+  cube.lazy_key_stats_ = std::make_shared<KeyStats>();
+  return cube;
+}
+
+DataCube DataCube::materialize() const {
+  DataCube cube = with_processed_data(data().materialize());
+  cube.keys_with_nans_ = keys_with_nans_;
+  cube.n_unique_ = n_unique_;
+  cube.lazy_key_stats_ = lazy_key_stats_;
   return cube;
 }
 

@@ -6,6 +6,7 @@ inputs and outputs are :class:`pandas.DataFrame`.
 import enum
 import io
 import warnings
+from operator import index
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import pandas
 from pandas.api.types import is_datetime64_any_dtype
@@ -264,6 +265,8 @@ class DataCube:
     def _from_cpp(cls, cube: _cubepy.DataCube) -> "DataCube":
         res = cls(None, time=cube.time, keys=cube.keys_no_time, values=cube.values)
         res._cube = cube
+        res.recent = cube.recent
+        res.keep_last_date = cube.keep_last_date
         return res
 
     def _tables(self, verbose: int = 0) -> List[Table]:
@@ -316,6 +319,8 @@ class DataCube:
 
     def load(self, verbose: int = 0) -> "DataCube":
         """Loads and preprocesses the data. Returns self."""
+        if self._data is None and self._cube is not None:
+            return self
         tables = self._tables(verbose=verbose)
         fill_missing = [(k, to_value(v)) for k, v in (self.fill_missing or [])]
         self._cube = _cubepy.DataCube(
@@ -437,6 +442,30 @@ class DataCube:
         )
         cube.load()
         return cube
+
+    def subcube(self, rows: Union[slice, Sequence[int]]) -> "DataCube":
+        """Return a read-only selection of this loaded cube's processed rows.
+
+        A slice uses Python slice semantics. A sequence contains nonnegative
+        row positions; order and duplicates are preserved. No column buffers
+        are copied, and the selection remains valid after the parent is released.
+        Use :meth:`materialize` for an independent cube, or :attr:`data` to
+        export the selected rows as a pandas DataFrame.
+        """
+        n_rows = self.shape[0]
+        if isinstance(rows, slice):
+            start, stop, step = rows.indices(n_rows)
+            if step == 1:
+                return self._from_cpp(self.cpp.subcube(start, max(start, stop)))
+            rows = range(start, stop, step)
+        positions = [index(row) for row in rows]
+        if any(row < 0 or row >= n_rows for row in positions):
+            raise IndexError("Subcube row position out of bounds.")
+        return self._from_cpp(self.cpp.subcube(positions))
+
+    def materialize(self) -> "DataCube":
+        """Copy the processed rows into independent storage without preprocessing."""
+        return self._from_cpp(self.cpp.materialize())
 
     def make_view_def(self, name: str) -> Optional[CubeViewDef]:
         """

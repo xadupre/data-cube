@@ -104,6 +104,8 @@ public:
   void drop_column(size_t index);
   /// Returns a block containing the selected rows of every column.
   ColumnBlock take(const std::vector<size_t> &rows) const;
+  /// Copies the logical rows into independent contiguous storage.
+  ColumnBlock materialize() const;
   /// Casts all columns to another type, throws if a value cannot be converted.
   ColumnBlock cast(ColumnType type) const;
   /// Returns the type able to store both types.
@@ -118,6 +120,9 @@ public:
   /// Tells if every non-missing string in a single-column block is numeric.
   bool strings_are_numbers() const;
 
+  /// Whether the logical cells occupy one contiguous span in column-major order.
+  bool is_contiguous() const;
+  // The borrowed span accessors below require contiguous storage for matching types.
   /// Contiguous float values in column-major order, empty for other types.
   std::span<const double> doubles() const;
   /// Contiguous integer storage in column-major order (Int64, DateTime or Duration).
@@ -135,9 +140,17 @@ public:
 
 private:
   friend class Table;
+  friend struct ColumnReduction;
   struct Storage;
 
   static ColumnBlock merge(const std::vector<ColumnBlock> &blocks);
+  ColumnBlock copy_rows(size_t count, const size_t *rows) const;
+  size_t factorize_rows(std::vector<int64_t> *codes, size_t count, const size_t *rows) const;
+  size_t physical_row(size_t row) const {
+    return row_indices_ ? (*row_indices_)[row_start_ + row] : row_start_ + row;
+  }
+  size_t stride() const { return physical_rows_ ? physical_rows_ : num_rows_; }
+  size_t contiguous_offset() const;
   size_t index_of(size_t row, size_t column) const;
   bool is_null_at(size_t index) const;
   void require_single_column() const;
@@ -151,6 +164,9 @@ private:
   size_t num_columns_;
   size_t offset_ = 0;
   std::shared_ptr<Storage> storage_;
+  size_t physical_rows_ = 0;
+  size_t row_start_ = 0;
+  std::shared_ptr<const std::vector<size_t>> row_indices_;
 };
 
 } // namespace data_cube

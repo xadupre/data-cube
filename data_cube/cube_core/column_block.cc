@@ -178,6 +178,8 @@ ColumnBlock ColumnBlock::from_numeric(ColumnType type, std::vector<uint8_t> byte
 std::vector<uint8_t> ColumnBlock::numeric_bytes() const {
   if (!is_numeric())
     throw std::invalid_argument("numeric_bytes requires a numeric block.");
+  if (!is_contiguous())
+    return materialize().numeric_bytes();
   const size_t width = column_type_size(type_);
   const size_t count = checked_cells(num_rows_ * num_columns_, width);
   std::vector<uint8_t> result(count);
@@ -279,7 +281,7 @@ ColumnBlock ColumnBlock::full(size_t n, const Value &value) {
 size_t ColumnBlock::index_of(size_t row, size_t column) const {
   if (row >= num_rows_ || column >= num_columns_)
     throw std::out_of_range("ColumnBlock: row or column index out of range.");
-  return offset_ + column * num_rows_ + row;
+  return offset_ + column * stride() + physical_row(row);
 }
 
 void ColumnBlock::require_single_column() const {
@@ -291,28 +293,41 @@ ColumnBlock ColumnBlock::column(size_t index) const {
   if (index >= num_columns_)
     throw std::out_of_range("ColumnBlock: column index out of range.");
   ColumnBlock result = *this;
-  result.offset_ += index * num_rows_;
+  result.offset_ += index * stride();
   result.num_columns_ = 1;
   return result;
+}
+
+bool ColumnBlock::is_contiguous() const {
+  return num_rows_ == 0 || num_columns_ == 0 ||
+         (!row_indices_ && (num_columns_ == 1 || num_rows_ == stride()));
+}
+
+size_t ColumnBlock::contiguous_offset() const {
+  if (!is_contiguous())
+    throw std::logic_error("ColumnBlock: rows are not contiguous; materialize the block first.");
+  return offset_ + (num_rows_ != 0 && num_columns_ != 0 ? row_start_ : 0);
 }
 
 std::span<const double> ColumnBlock::doubles() const {
   if (type_ != ColumnType::Float64)
     return {};
-  return std::span<const double>(storage_->doubles).subspan(offset_, num_rows_ * num_columns_);
+  return std::span<const double>(storage_->doubles)
+      .subspan(contiguous_offset(), num_rows_ * num_columns_);
 }
 
 std::span<const int64_t> ColumnBlock::ints() const {
   if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime && type_ != ColumnType::Duration)
     return {};
-  return std::span<const int64_t>(storage_->ints).subspan(offset_, num_rows_ * num_columns_);
+  return std::span<const int64_t>(storage_->ints)
+      .subspan(contiguous_offset(), num_rows_ * num_columns_);
 }
 
 std::span<const int32_t> ColumnBlock::string_codes() const {
   if (type_ != ColumnType::String)
     return {};
   return std::span<const int32_t>(storage_->string_codes)
-      .subspan(offset_, num_rows_ * num_columns_);
+      .subspan(contiguous_offset(), num_rows_ * num_columns_);
 }
 
 size_t ColumnBlock::string_dictionary_size() const { return storage_->strings_by_code.size(); }
@@ -321,7 +336,8 @@ std::span<const uint8_t> ColumnBlock::valid() const {
   if (type_ != ColumnType::Int64 && type_ != ColumnType::DateTime &&
       type_ != ColumnType::Duration && !uses_numeric_bytes())
     return {};
-  return std::span<const uint8_t>(storage_->valid).subspan(offset_, num_rows_ * num_columns_);
+  return std::span<const uint8_t>(storage_->valid)
+      .subspan(contiguous_offset(), num_rows_ * num_columns_);
 }
 
 std::span<const uint8_t> ColumnBlock::numeric_storage() const {
@@ -329,10 +345,14 @@ std::span<const uint8_t> ColumnBlock::numeric_storage() const {
     return {};
   const size_t width = column_type_size(type_);
   return std::span<const uint8_t>(storage_->numeric)
-      .subspan(offset_ * width, num_rows_ * num_columns_ * width);
+      .subspan(contiguous_offset() * width, num_rows_ * num_columns_ * width);
 }
 
 void ColumnBlock::detach() {
+  if (physical_rows_) {
+    *this = materialize();
+    return;
+  }
   size_t storage_size = 0;
   switch (type_) {
   case ColumnType::Float64:
@@ -410,15 +430,20 @@ bool ColumnBlock::is_null_at(size_t index) const {
 
 size_t ColumnBlock::null_count() const {
   size_t n = 0;
-  if (type_ == ColumnType::Float64) {
+  if (!is_contiguous()) {
+    for (size_t c = 0; c < num_columns_; ++c)
+      for (size_t r = 0; r < num_rows_; ++r)
+        n += is_null(r, c);
+  } else if (type_ == ColumnType::Float64) {
     for (double value : doubles())
       n += std::isnan(value) ? 1 : 0;
   } else if (type_ == ColumnType::String) {
     const auto codes = string_codes();
     n = static_cast<size_t>(std::count(codes.begin(), codes.end(), missing_string));
   } else if (type_ == ColumnType::Object || uses_numeric_bytes()) {
+    const size_t start = contiguous_offset();
     for (size_t i = 0; i < num_rows_ * num_columns_; ++i)
-      n += is_null_at(offset_ + i) ? 1 : 0;
+      n += is_null_at(start + i) ? 1 : 0;
   } else {
     for (uint8_t value : valid())
       n += value == 0 ? 1 : 0;
@@ -676,7 +701,7 @@ void ColumnBlock::append(const ColumnBlock &other) {
     return;
   if (num_rows_ > std::numeric_limits<size_t>::max() - other.num_rows_)
     throw std::length_error("ColumnBlock has too many rows.");
-  ColumnBlock src = other;
+  ColumnBlock src = other.physical_rows_ ? other.materialize() : other;
   ColumnType target = type_;
   if (type_ == ColumnType::Object)
     target = ColumnType::Object;
@@ -739,11 +764,13 @@ void ColumnBlock::add_column(const ColumnBlock &column) {
     throw std::length_error("ColumnBlock has too many columns.");
   const size_t new_size = checked_cells(rows, num_columns_ + 1);
   if (new_size == 0) {
+    if (physical_rows_)
+      detach();
     num_rows_ = rows;
     ++num_columns_;
     return;
   }
-  ColumnBlock src = column;
+  ColumnBlock src = column.physical_rows_ ? column.materialize() : column;
   detach();
   switch (type_) {
   case ColumnType::Float64: {
@@ -792,7 +819,7 @@ void ColumnBlock::replace_column(size_t index, const ColumnBlock &column) {
     throw std::invalid_argument("Replacement column must have the same type and row count.");
   if (num_rows_ == 0)
     return;
-  ColumnBlock src = column;
+  ColumnBlock src = column.physical_rows_ ? column.materialize() : column;
   detach();
   const size_t offset = index * num_rows_;
   switch (type_) {
@@ -901,7 +928,8 @@ ColumnBlock ColumnBlock::merge(const std::vector<ColumnBlock> &blocks) {
   }
   ColumnBlock result(type, rows, columns);
   size_t offset = 0;
-  for (const auto &block : blocks) {
+  for (const auto &source : blocks) {
+    const auto block = source.physical_rows_ ? source.materialize() : source;
     const size_t count = rows * block.num_columns_;
     if (count != 0) {
       switch (type) {
@@ -947,11 +975,17 @@ ColumnBlock ColumnBlock::take(const std::vector<size_t> &rows) const {
   for (size_t row : rows)
     if (row >= num_rows_)
       throw std::out_of_range("ColumnBlock: row index out of range.");
-  ColumnBlock result(type_, rows.size(), num_columns_);
+  return copy_rows(rows.size(), rows.data());
+}
+
+ColumnBlock ColumnBlock::materialize() const { return copy_rows(num_rows_, nullptr); }
+
+ColumnBlock ColumnBlock::copy_rows(size_t count, const size_t *rows) const {
+  ColumnBlock result(type_, count, num_columns_);
   for (size_t column = 0; column < num_columns_; ++column) {
-    for (size_t row = 0; row < rows.size(); ++row) {
-      const size_t src = index_of(rows[row], column);
-      const size_t dst = column * rows.size() + row;
+    for (size_t row = 0; row < count; ++row) {
+      const size_t src = index_of(rows ? rows[row] : row, column);
+      const size_t dst = column * count + row;
       switch (type_) {
       case ColumnType::Float64:
         result.storage_->doubles[dst] = storage_->doubles[src];
@@ -1090,8 +1124,13 @@ int ColumnBlock::compare(size_t i, size_t j) const {
 }
 
 size_t ColumnBlock::factorize(std::vector<int64_t> *codes) const {
+  return factorize_rows(codes, num_rows_, nullptr);
+}
+
+size_t ColumnBlock::factorize_rows(std::vector<int64_t> *codes, size_t count,
+                                   const size_t *rows) const {
   require_single_column();
-  codes->resize(num_rows_);
+  codes->resize(count);
   int64_t null_code = -1;
   int64_t next = 0;
   auto handle_null = [&](size_t i) {
@@ -1101,14 +1140,14 @@ size_t ColumnBlock::factorize(std::vector<int64_t> *codes) const {
   };
   switch (type_) {
   case ColumnType::Float64: {
-    const auto values = doubles();
     std::unordered_map<uint64_t, int64_t> map;
-    for (size_t i = 0; i < num_rows_; ++i) {
-      if (std::isnan(values[i])) {
+    for (size_t i = 0; i < count; ++i) {
+      const double value = double_at(rows ? rows[i] : i);
+      if (std::isnan(value)) {
         handle_null(i);
         continue;
       }
-      const double d = values[i] == 0 ? 0.0 : values[i];
+      const double d = value == 0 ? 0.0 : value;
       auto [it, inserted] = map.try_emplace(std::bit_cast<uint64_t>(d), next);
       if (inserted)
         ++next;
@@ -1119,15 +1158,14 @@ size_t ColumnBlock::factorize(std::vector<int64_t> *codes) const {
   case ColumnType::Int64:
   case ColumnType::DateTime:
   case ColumnType::Duration: {
-    const auto values = ints();
-    const auto mask = valid();
     std::unordered_map<int64_t, int64_t> map;
-    for (size_t i = 0; i < num_rows_; ++i) {
-      if (!mask[i]) {
+    for (size_t i = 0; i < count; ++i) {
+      const size_t cell = index_of(rows ? rows[i] : i, 0);
+      if (!storage_->valid[cell]) {
         handle_null(i);
         continue;
       }
-      auto [it, inserted] = map.try_emplace(values[i], next);
+      auto [it, inserted] = map.try_emplace(storage_->ints[cell], next);
       if (inserted)
         ++next;
       (*codes)[i] = it->second;
@@ -1135,14 +1173,14 @@ size_t ColumnBlock::factorize(std::vector<int64_t> *codes) const {
     break;
   }
   case ColumnType::String: {
-    const auto values = string_codes();
     std::unordered_map<int32_t, int64_t> map;
-    for (size_t i = 0; i < num_rows_; ++i) {
-      if (values[i] == missing_string) {
+    for (size_t i = 0; i < count; ++i) {
+      const auto code = storage_->string_codes[index_of(rows ? rows[i] : i, 0)];
+      if (code == missing_string) {
         handle_null(i);
         continue;
       }
-      auto [it, inserted] = map.try_emplace(values[i], next);
+      auto [it, inserted] = map.try_emplace(code, next);
       if (inserted)
         ++next;
       (*codes)[i] = it->second;
@@ -1152,12 +1190,13 @@ size_t ColumnBlock::factorize(std::vector<int64_t> *codes) const {
   default: {
     const auto less = [](const Value &a, const Value &b) { return compare_values(a, b) < 0; };
     std::map<Value, int64_t, decltype(less)> map(less);
-    for (size_t i = 0; i < num_rows_; ++i) {
-      if (is_null(i)) {
+    for (size_t i = 0; i < count; ++i) {
+      const size_t row = rows ? rows[i] : i;
+      if (is_null(row)) {
         handle_null(i);
         continue;
       }
-      auto [it, inserted] = map.try_emplace(get(i), next);
+      auto [it, inserted] = map.try_emplace(get(row), next);
       if (inserted)
         ++next;
       (*codes)[i] = it->second;
@@ -1173,9 +1212,11 @@ bool ColumnBlock::strings_are_numbers() const {
   if (type_ != ColumnType::String)
     return false;
   double d;
-  for (int32_t code : string_codes())
+  for (size_t row = 0; row < num_rows_; ++row) {
+    const auto code = storage_->string_codes[index_of(row, 0)];
     if (code != missing_string && !parse_double(storage_->string_for(code), &d))
       return false;
+  }
   return true;
 }
 

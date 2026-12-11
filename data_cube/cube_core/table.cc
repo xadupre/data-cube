@@ -207,6 +207,71 @@ Table Table::take(const std::vector<size_t> &rows) const {
   return t;
 }
 
+Table Table::view_rows(size_t start, size_t stop) const {
+  if (start > stop || stop > num_rows_)
+    throw std::out_of_range("Table: row range out of bounds.");
+  Table result = *this;
+  if (start == 0 && stop == num_rows_)
+    return result;
+  result.num_rows_ = stop - start;
+  for (auto &[type, blocks] : result.blocks_by_type_) {
+    for (auto &block : blocks) {
+      block.physical_rows_ = block.stride();
+      block.row_start_ += start;
+      block.num_rows_ = result.num_rows_;
+    }
+  }
+  return result;
+}
+
+Table Table::view_rows(std::vector<size_t> rows) const {
+  const size_t start = rows.empty() ? 0 : rows.front();
+  bool contiguous = true;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    if (rows[i] >= num_rows_)
+      throw std::out_of_range("Table: row index out of bounds.");
+    contiguous = contiguous && rows[i] >= start && rows[i] - start == i;
+  }
+  if (contiguous)
+    return view_rows(start, start + rows.size());
+
+  Table result = *this;
+  result.num_rows_ = rows.size();
+  auto selection = std::make_shared<const std::vector<size_t>>(std::move(rows));
+  // Columns with the same source mapping share the composed index vector too.
+  using Source = std::pair<std::shared_ptr<const std::vector<size_t>>, size_t>;
+  std::map<Source, std::shared_ptr<const std::vector<size_t>>> composed;
+  for (auto &[type, blocks] : result.blocks_by_type_) {
+    for (auto &block : blocks) {
+      auto mapping = selection;
+      if (block.row_indices_ || block.row_start_ != 0) {
+        auto [it, inserted] = composed.try_emplace({block.row_indices_, block.row_start_});
+        if (inserted) {
+          std::vector<size_t> indices;
+          indices.reserve(selection->size());
+          for (size_t row : *selection)
+            indices.push_back(block.physical_row(row));
+          it->second = std::make_shared<const std::vector<size_t>>(std::move(indices));
+        }
+        mapping = it->second;
+      }
+      block.physical_rows_ = block.stride();
+      block.row_start_ = 0;
+      block.row_indices_ = std::move(mapping);
+      block.num_rows_ = result.num_rows_;
+    }
+  }
+  return result;
+}
+
+Table Table::materialize() const {
+  Table result = *this;
+  for (auto &[type, blocks] : result.blocks_by_type_)
+    for (auto &block : blocks)
+      block = block.materialize();
+  return result;
+}
+
 Table Table::concat(const std::vector<Table> &tables) {
   std::vector<std::string> names;
   std::unordered_set<std::string> seen;

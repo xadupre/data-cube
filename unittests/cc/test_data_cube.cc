@@ -830,6 +830,50 @@ TEST(Table, ColumnSnapshotsAndEmptyRows) {
   EXPECT_EQ(ColumnType::Int64, empty.column("b").type());
 }
 
+TEST(Table, RowViewsShareBlocksAndCompose) {
+  Table parent;
+  parent.add_column("a", ColumnBlock::from_doubles({10, 20, 30, 40}));
+  parent.add_column("label", ColumnBlock::from_strings({"a", "b", "c", "d"}));
+  parent.add_column("b", ColumnBlock::from_doubles({1, 2, 3, 4}));
+  parent.consolidate();
+
+  const auto range = parent.view_rows(1, 3);
+  EXPECT_EQ(parent.names(), range.names());
+  EXPECT_EQ(parent.column("a").doubles().data() + 1, range.column("a").doubles().data());
+  EXPECT_EQ(parent.column("b").doubles().data() + 1, range.column("b").doubles().data());
+  const auto &block = range.blocks(ColumnType::Float64).front();
+  EXPECT_FALSE(block.is_contiguous());
+  EXPECT_EQ(2.0, std::get<double>(block.get(0, 1)));
+
+  const auto indexed = parent.view_rows({3, 0, 3});
+  const auto other = parent.view_rows({1, 3});
+  EXPECT_EQ(&parent.column("label").string_at(3), &indexed.column("label").string_at(0));
+  EXPECT_EQ(&indexed.column("label").string_at(2), &other.column("label").string_at(1));
+  const auto nested = indexed.view_rows(1, 3).view_rows({1, 0, 1});
+  EXPECT_EQ(indexed.to_string(), nested.to_string());
+  std::vector<size_t> codes;
+  EXPECT_EQ((std::vector<size_t>{0, 1}), indexed.group_by({"label", "b"}, &codes));
+  EXPECT_EQ((std::vector<size_t>{0, 1, 0}), codes);
+  EXPECT_EQ(Value(9.0), aggregate_column(indexed.column("b"), "sum"));
+  EXPECT_EQ(Value(int64_t{2}), aggregate_column(indexed.column("label"), "nunique"));
+
+  auto column = indexed.column("b");
+  column.set(0, 99.0);
+  EXPECT_EQ(4.0, indexed.column("b").double_at(0));
+  EXPECT_EQ(4.0, parent.column("b").double_at(3));
+  const auto copy = indexed.materialize();
+  EXPECT_NE(&indexed.column("label").string_at(0), &copy.column("label").string_at(0));
+  EXPECT_EQ(indexed.to_string(), copy.to_string());
+  auto empty = parent.view_rows({}).column("a");
+  for (int i = 0; i < 3; ++i)
+    empty.add_column(ColumnBlock(ColumnType::Float64));
+  EXPECT_TRUE(empty.column(3).doubles().empty());
+  EXPECT_EQ(0u, parent.view_rows({}).num_rows());
+  EXPECT_EQ(2u, parent.select({}).view_rows({3, 0}).materialize().num_rows());
+  EXPECT_THROW(parent.view_rows({4}), std::out_of_range);
+  EXPECT_THROW(parent.view_rows(3, 2), std::out_of_range);
+}
+
 TEST(Frame, RejectMultiColumnBlocks) {
   Frame frame;
   frame.data.push_back(ColumnBlock(ColumnType::Int64, 2, 2));
@@ -867,6 +911,20 @@ TEST(DataCube, LoadDuplicates) {
   EXPECT_EQ(1u, cube2.shape().first);
 }
 
+TEST(DataCube, SubcubeKeepsBlocksAlive) {
+  const auto filtered = [] {
+    auto parent = make_cube1();
+    auto child = parent.subcube({2, 1});
+    EXPECT_EQ(&parent.data().column("model_name").string_at(2),
+              &child.data().column("model_name").string_at(0));
+    return child;
+  }();
+  EXPECT_EQ(2u, filtered.shape().first);
+  EXPECT_EQ(1u, filtered.n_unique_for_key().at("model_name"));
+  EXPECT_EQ("phi4", filtered.data().column("model_name").string_at(0));
+  EXPECT_EQ(filtered.data().to_string(), filtered.materialize().data().to_string());
+}
+
 TEST(DataCube, KeepLastDate) {
   Table t = read_csv_string("date,model_name,time_latency\n"
                             "2025/01/01,A,0.5\n2025/01/02,B,0.6\n,C,0.7\n");
@@ -880,6 +938,8 @@ TEST(DataCube, KeepLastDate) {
   EXPECT_TRUE(dates.is_null(2));
   EXPECT_EQ(1u, cube.data().blocks(ColumnType::DateTime).size());
   EXPECT_EQ(2u, cube.n_unique_for_key().at("date"));
+  EXPECT_EQ(cube.n_unique_for_key(), cube.subcube(0, 3).n_unique_for_key());
+  EXPECT_EQ(2u, cube.subcube({2, 0}).n_unique_for_key().at("date"));
 }
 
 TEST(DataCube, LoadTimeOutOfRange) {

@@ -251,6 +251,61 @@ class TestColumnBlock(unittest.TestCase):
 
 
 class TestDataCube(ExtTestCase):
+    def test_subcube_matches_materialized_filter(self):
+        frame = pandas.DataFrame(
+            {
+                "score": np.array([1, 2, np.nan, np.nan, 5, 6], dtype=np.float32),
+                "date": pandas.to_datetime(["2025-01-01"] * 3 + ["2025-01-02"] * 3),
+                "run": ["a", "b", None, "a", "b", None],
+                "elapsed": pandas.to_timedelta([1, 2, None, None, 5, 6], unit="ns"),
+                "label": ["one", "two", None, None, "five", "six"],
+            }
+        )
+        values = ["score", "elapsed", "label"]
+        cube = DataCube(frame, keys=["run"], values=values).load()
+        table = cube.cpp.data
+        pivot = CubeViewDef(["date"], values)
+        aggregated = CubeViewDef(
+            ["date"],
+            values,
+            key_agg=["run"],
+            agg_args={"score": "mean", "elapsed": "sum", "label": "first"},
+            agg_multi={"total": lambda data: data["score"].sum()},
+            dropna=False,
+        )
+        for selection, positions in (
+            (slice(1, 5), [1, 2, 3, 4]),
+            ([5, 0, 2, 1], [5, 0, 2, 1]),
+            (slice(None, None, -2), [5, 3, 1]),
+            ([], []),
+        ):
+            with self.subTest(selection=selection):
+                subcube = cube.subcube(selection)
+                reference = DataCube(
+                    table.take(positions), keys=cube.keys_no_time, values=values
+                ).load()
+                self.assertEqual(cube.columns, subcube.columns)
+                selected_table = subcube.cpp.data
+                for name in cube.columns:
+                    self.assertEqual(table.column(name).type, selected_table.column(name).type)
+                self.assertEqual(reference.keys_with_nans, subcube.keys_with_nans)
+                self.assertEqual(reference.n_unique_for_key, subcube.n_unique_for_key)
+                pandas.testing.assert_frame_equal(reference.data, subcube.data)
+                pandas.testing.assert_frame_equal(reference.data, subcube.materialize().data)
+                pandas.testing.assert_frame_equal(reference.view(pivot), subcube.view(pivot))
+                pandas.testing.assert_frame_equal(
+                    reference.view(aggregated), subcube.view(aggregated)
+                )
+        child = cube.subcube([5, 1, 5]).subcube(slice(1, None))
+        expected = cube.data.iloc[[1, 5]].reset_index(drop=True)
+        with self.assertRaises(IndexError):
+            cube.subcube([-1])
+        with self.assertRaises(IndexError):
+            cube.subcube([6])
+        del cube, table, subcube, selected_table
+        self.assertIs(child, child.load())
+        pandas.testing.assert_frame_equal(expected, child.data)
+
     def test_uint64_side_by_side_comparisons_are_exact(self):
         first = 2**53
         df = pandas.DataFrame(

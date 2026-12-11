@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -151,13 +152,13 @@ public:
   /// Columns not used (neither time, key, value or ignored).
   const std::vector<std::string> &dropped() const { return dropped_; }
   /// Keys with missing values.
-  const std::vector<std::string> &keys_with_nans() const { return keys_with_nans_; }
+  const std::vector<std::string> &keys_with_nans() const;
   /// Tells if more than one row may share the same keys.
   bool recent() const { return recent_; }
   /// Tells if all dates are replaced by the last one.
   bool keep_last_date() const { return keep_last_date_; }
   /// Number of distinct values (missing value included except for time) for every key.
-  const std::map<std::string, size_t> &n_unique_for_key() const { return n_unique_; }
+  const std::map<std::string, size_t> &n_unique_for_key() const;
 
   /// Returns a default view definition for a value.
   ViewDef make_view_def(const std::string &name) const;
@@ -180,6 +181,12 @@ public:
    */
   DataCube clone(std::optional<Table> data = std::nullopt,
                  std::optional<std::vector<std::string>> keys = std::nullopt) const;
+  /// Returns a read-only snapshot sharing the processed data in [start, stop).
+  DataCube subcube(size_t start, size_t stop) const;
+  /// Returns a read-only snapshot sharing the specified processed rows (in order).
+  DataCube subcube(std::vector<size_t> rows) const;
+  /// Returns a loaded cube with independent storage, without rerunning preprocessing.
+  DataCube materialize() const;
   /**
    * Aggregates the data over time to detect changes on the last value.
    * If *fill_other_dates* is true, all dates are kept, but values are filled with 0.
@@ -221,8 +228,12 @@ public:
   std::string to_string() const;
 
 private:
+  struct KeyStats;
+
   void initialize_columns();
   void preprocess();
+  DataCube with_processed_data(Table data) const;
+  void compute_key_stats() const;
   Table fix_one_column(const Table &data, const std::string &column) const;
 
   std::vector<Table> raw_;
@@ -234,6 +245,7 @@ private:
   std::vector<std::pair<std::string, Formula>> formulas_;
   std::vector<std::pair<std::string, Value>> fill_missing_;
   bool keep_last_date_;
+  bool dates_collapsed_ = false;
 
   bool loaded_ = false;
   Table data_;
@@ -247,6 +259,7 @@ private:
   std::vector<std::string> dropped_;
   std::vector<std::string> keys_with_nans_;
   std::map<std::string, size_t> n_unique_;
+  std::shared_ptr<KeyStats> lazy_key_stats_;
 };
 
 } // namespace data_cube
