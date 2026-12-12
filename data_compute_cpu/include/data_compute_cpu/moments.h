@@ -99,7 +99,7 @@ struct Moments {
   Backend backend;
 };
 
-/// Reports the float32/float64 backend for this many rows (including missing rows).
+/// Reports the float32/float64 backend for this many rows without a packed bitmap.
 Backend moments_backend(size_t rows, Dispatch dispatch = Dispatch::Automatic);
 
 /// Two-pass, widened moments. Empty selections give NaN; variance is NaN for count < 2.

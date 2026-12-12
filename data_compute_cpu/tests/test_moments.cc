@@ -30,7 +30,10 @@ template <typename Float> Moments compare(ColumnView<Float> column, Rows rows) {
   const auto scalar = moments(column, rows, true, Dispatch::Scalar);
   const auto selected = moments(column, rows);
   require(scalar.backend == Backend::Scalar, "explicit scalar dispatch");
-  require(selected.backend == moments_backend(rows.size()), "automatic dispatch");
+  const auto backend = column.missing && !column.missing->words.empty()
+                           ? Backend::Scalar
+                           : moments_backend(rows.size());
+  require(selected.backend == backend, "automatic dispatch");
   require(selected.count == scalar.count && equal(selected.mean, scalar.mean),
           "count and ordered wide mean must match exactly");
   require(equal(selected.sample_variance, scalar.sample_variance),
@@ -66,7 +69,7 @@ template <typename Float> void test() {
   require(compare(column, Rows::indexed(all_missing)).count == 0, "all missing AVX batch");
   require(std::isnan(compare(column, Rows::contiguous(6, 5)).sample_variance), "infinity");
 
-  // Start at bit 62 so a contiguous four-lane load crosses a bitmap word.
+  // Start at bit 62 so this slice spans two bitmap words.
   const std::array<Float, 7> slice{1, 999, 2, nan, 3, 4, 5};
   const std::array<uint8_t, 7> slice_mask{1, 0, 1, 1, 1, 1, 1};
   const std::array<uint64_t, 2> bits{uint64_t{1} << 63, uint64_t{1} << 1};

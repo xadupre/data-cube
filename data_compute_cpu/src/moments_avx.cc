@@ -19,34 +19,17 @@
 namespace data_compute_cpu::detail {
 namespace {
 
-constexpr int all_lanes = (1 << lanes) - 1;
-
 template <InputValidity validity, typename Float>
-AVX_TARGET __m256d load(const ColumnView<Float> &column, Rows rows, size_t i, int present) {
-  if (rows.is_contiguous() && (validity != InputValidity::Detect || column.valid.empty())) {
+AVX_TARGET __m256d load(const ColumnView<Float> &column, Rows rows, size_t i) {
+  if (rows.is_contiguous() && (validity == InputValidity::Complete || column.valid.empty())) {
     const auto *data = column.bytes.data() + rows[i] * sizeof(Float);
     if constexpr (sizeof(Float) == sizeof(float)) {
       __m128 values;
       std::memcpy(&values, data, sizeof(values));
-      // Do not widen a missing lane's raw payload, which may be a signaling NaN.
-      if constexpr (validity == InputValidity::Bitmap) {
-        if (present != all_lanes) {
-          const auto mask = _mm_setr_epi32(-(present & 1), -((present >> 1) & 1),
-                                           -((present >> 2) & 1), -((present >> 3) & 1));
-          values = _mm_and_ps(values, _mm_castsi128_ps(mask));
-        }
-      }
       return _mm256_cvtps_pd(values);
     } else {
       __m256d values;
       std::memcpy(&values, data, sizeof(values));
-      if constexpr (validity == InputValidity::Bitmap) {
-        if (present != all_lanes) {
-          const auto mask = _mm256_setr_epi64x(-(present & 1), -((present >> 1) & 1),
-                                               -((present >> 2) & 1), -((present >> 3) & 1));
-          values = _mm256_and_pd(values, _mm256_castsi256_pd(mask));
-        }
-      }
       return values;
     }
   }
@@ -54,35 +37,16 @@ AVX_TARGET __m256d load(const ColumnView<Float> &column, Rows rows, size_t i, in
   if constexpr (validity == InputValidity::Detect)
     return _mm256_setr_pd(column[rows[i]], column[rows[i + 1]], column[rows[i + 2]],
                           column[rows[i + 3]]);
-  else if constexpr (validity == InputValidity::Complete)
+  else
     return _mm256_setr_pd(column.value_at(rows[i]), column.value_at(rows[i + 1]),
                           column.value_at(rows[i + 2]), column.value_at(rows[i + 3]));
-  else
-    return _mm256_setr_pd(present & 1 ? column.value_at(rows[i]) : 0,
-                          present & 2 ? column.value_at(rows[i + 1]) : 0,
-                          present & 4 ? column.value_at(rows[i + 2]) : 0,
-                          present & 8 ? column.value_at(rows[i + 3]) : 0);
 }
 
-template <InputValidity validity, typename Float>
-AVX_TARGET int present_lanes(const ColumnView<Float> &column, Rows rows, size_t i) {
-  if constexpr (validity != InputValidity::Bitmap) {
-    return all_lanes;
-  } else {
-    const auto &bits = *column.missing;
-    if (rows.is_contiguous()) {
-      const size_t bit = bits.offset + rows[i];
-      const size_t shift = bit % 64;
-      uint64_t word = bits.words[bit / 64] >> shift;
-      if (shift > 64 - lanes)
-        word |= bits.words[bit / 64 + 1] << (64 - shift);
-      return static_cast<int>(~word & all_lanes);
-    }
-    int present = 0;
-    for (size_t j = 0; j < lanes; ++j)
-      present |= static_cast<int>(bits.present(rows[i + j])) << j;
-    return present;
-  }
+template <InputValidity validity> AVX_TARGET int present_lanes(__m256d values) {
+  if constexpr (validity == InputValidity::Complete)
+    return (1 << lanes) - 1;
+  else
+    return _mm256_movemask_pd(_mm256_cmp_pd(values, values, _CMP_ORD_Q));
 }
 
 template <InputValidity validity, typename Float>
@@ -91,10 +55,8 @@ AVX_TARGET Moments reduce_avx(ColumnView<Float> column, Rows rows, bool variance
   Moments result{0, missing, missing, Backend::Avx};
   long double sum = 0;
   for (size_t i = 0; i < end; i += lanes) {
-    int present = present_lanes<validity>(column, rows, i);
-    const auto values = load<validity>(column, rows, i, present);
-    if constexpr (validity == InputValidity::Detect)
-      present = _mm256_movemask_pd(_mm256_cmp_pd(values, values, _CMP_ORD_Q));
+    const auto values = load<validity>(column, rows, i);
+    const int present = present_lanes<validity>(values);
     double cells[lanes];
     _mm256_storeu_pd(cells, values);
     // Do not reassociate/narrow the original wide summation, even for indexed rows.
@@ -139,10 +101,8 @@ AVX_TARGET Moments reduce_avx(ColumnView<Float> column, Rows rows, bool variance
   const auto upper = _mm256_set1_pd(center < 0 ? center / 2 : twice);
   long double squared = 0;
   for (size_t i = 0; i < end; i += lanes) {
-    int present = present_lanes<validity>(column, rows, i);
-    const auto values = load<validity>(column, rows, i, present);
-    if constexpr (validity == InputValidity::Detect)
-      present = _mm256_movemask_pd(_mm256_cmp_pd(values, values, _CMP_ORD_Q));
+    const auto values = load<validity>(column, rows, i);
+    const int present = present_lanes<validity>(values);
     if constexpr (!wide) {
       const auto delta = _mm256_sub_pd(values, hi);
       double squares[lanes];
@@ -181,13 +141,13 @@ AVX_TARGET Moments reduce_avx(ColumnView<Float> column, Rows rows, bool variance
 } // namespace
 
 AVX_ENTRY Moments avx_moments(ColumnView<float> column, Rows rows, bool variance) {
-  return dispatch_validity(
-      column, [&]<InputValidity validity> { return reduce_avx<validity>(column, rows, variance); });
+  return column.missing ? reduce_avx<InputValidity::Complete>(column, rows, variance)
+                        : reduce_avx<InputValidity::Detect>(column, rows, variance);
 }
 
 AVX_ENTRY Moments avx_moments(ColumnView<double> column, Rows rows, bool variance) {
-  return dispatch_validity(
-      column, [&]<InputValidity validity> { return reduce_avx<validity>(column, rows, variance); });
+  return column.missing ? reduce_avx<InputValidity::Complete>(column, rows, variance)
+                        : reduce_avx<InputValidity::Detect>(column, rows, variance);
 }
 
 } // namespace data_compute_cpu::detail

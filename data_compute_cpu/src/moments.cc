@@ -60,7 +60,9 @@ template <typename Column> Moments scalar(Column column, Rows rows, bool varianc
 template <typename Float>
 Moments reduce(ColumnView<Float> column, Rows rows, bool variance, Dispatch dispatch) {
 #ifdef DATA_COMPUTE_CPU_X86_AVX
-  if (moments_backend(rows.size(), dispatch) == Backend::Avx)
+  // For mixed bitmaps the scalar loop can skip payload loads entirely.
+  if ((!column.missing || column.missing->words.empty()) &&
+      moments_backend(rows.size(), dispatch) == Backend::Avx)
     return detail::avx_moments(column, rows, variance);
 #else
   (void)dispatch;
