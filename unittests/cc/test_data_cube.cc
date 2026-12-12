@@ -65,6 +65,167 @@ TEST(FloatReductions, IndexedDuplicatesAndMissingCells) {
 
 namespace {
 
+constexpr double kMissingFloat = std::numeric_limits<double>::quiet_NaN();
+
+ColumnBlock float_column(ColumnType type, const std::vector<double> &values,
+                         std::vector<uint8_t> valid = {}) {
+  const size_t width = column_type_size(type);
+  std::vector<uint8_t> bytes(values.size() * width);
+  for (size_t row = 0; row < values.size(); ++row)
+    encode_numeric(type, values[row], 0, std::span(bytes).subspan(row * width, width));
+  return ColumnBlock::from_numeric(type, std::move(bytes), std::move(valid));
+}
+
+void expect_float_column(const ColumnBlock &column, const std::vector<double> &expected) {
+  ASSERT_EQ(expected.size(), column.num_rows());
+  ASSERT_EQ(1u, column.num_columns());
+  size_t missing = 0;
+  for (size_t row = 0; row < expected.size(); ++row) {
+    SCOPED_TRACE(row);
+    if (std::isnan(expected[row])) {
+      ++missing;
+      EXPECT_TRUE(column.is_null(row));
+      EXPECT_EQ(Value{}, column.get(row));
+      EXPECT_TRUE(std::isnan(column.as_double(row)));
+    } else {
+      EXPECT_FALSE(column.is_null(row));
+      EXPECT_EQ(Value(expected[row]), column.get(row));
+      EXPECT_EQ(expected[row], column.as_double(row));
+    }
+  }
+  EXPECT_EQ(missing, column.null_count());
+  EXPECT_EQ(Value(static_cast<int64_t>(expected.size() - missing)),
+            aggregate_column(column, "count"));
+}
+
+TEST(FloatMissingValues, DenseEmptyAndMixedReductions) {
+  const double inf = std::numeric_limits<double>::infinity();
+  for (const auto type : {ColumnType::Float16, ColumnType::Float32, ColumnType::Float64}) {
+    SCOPED_TRACE(column_type_name(type));
+    const std::vector<double> dense(70, 2.0);
+    const auto dense_column = float_column(type, dense);
+    expect_float_column(dense_column, dense);
+    EXPECT_EQ(Value(2.0), aggregate_column(dense_column, "mean"));
+
+    for (const auto &column : {float_column(type, {}), ColumnBlock(type, 70)}) {
+      expect_float_column(column, std::vector<double>(column.num_rows(), kMissingFloat));
+      EXPECT_EQ(Value(0.0), aggregate_column(column, "sum"));
+      EXPECT_EQ(Value{}, aggregate_column(column, "first"));
+      EXPECT_TRUE(std::isnan(std::get<double>(aggregate_column(column, "mean"))));
+    }
+
+    auto values = dense;
+    values[0] = inf;
+    values[1] = -inf;
+    values[63] = 100.0;
+    values[64] = values[65] = kMissingFloat;
+    values[69] = 6.0;
+    std::vector<uint8_t> valid(values.size(), 1);
+    valid[63] = valid[65] = 0; // Mask a finite value and overlap one NaN.
+    const auto mixed = float_column(type, values, valid);
+    values[63] = kMissingFloat;
+    expect_float_column(mixed, values);
+    EXPECT_EQ(Value(-inf), aggregate_column(mixed, "min"));
+    EXPECT_EQ(Value(inf), aggregate_column(mixed, "max"));
+    EXPECT_TRUE(std::isnan(std::get<double>(aggregate_column(mixed, "sum"))));
+    expect_float_column(aggregate_groups(mixed, {{0, 1}, {69, 3}}, "sum"), {kMissingFloat, 8.0});
+
+    const std::vector<size_t> rows{65, 69, 63, 3, 69, 64, 3};
+    EXPECT_EQ(Value(int64_t{4}), aggregate(mixed, rows, "count"));
+    EXPECT_EQ(Value(4.0), aggregate(mixed, rows, "mean"));
+    EXPECT_EQ(Value(6.0), aggregate(mixed, rows, "first"));
+    EXPECT_EQ(Value(2.0), aggregate(mixed, rows, "last"));
+    expect_float_column(mixed.take(rows),
+                        {kMissingFloat, 6, kMissingFloat, 2, 6, kMissingFloat, 2});
+  }
+}
+
+TEST(FloatMissingValues, RowViewsAcrossBitmapWords) {
+  for (const auto type : {ColumnType::Float16, ColumnType::Float32, ColumnType::Float64}) {
+    SCOPED_TRACE(column_type_name(type));
+    std::vector<double> a(70, 1.0), b(70, 2.0);
+    a[63] = a[64] = kMissingFloat;
+    b[0] = b[58] = b[69] = kMissingFloat;
+    b[57] = 5.0;
+    Table parent;
+    parent.add_column("a", float_column(type, a));
+    parent.add_column("b", float_column(type, b));
+    parent.consolidate();
+    ASSERT_EQ(1u, parent.blocks(type).size());
+    const auto &block = parent.blocks(type).front();
+    EXPECT_EQ(5u, block.null_count());
+    expect_float_column(block.column(1), b);
+
+    const auto range = parent.view_rows(56, 70);
+    EXPECT_EQ(4u, range.blocks(type).front().null_count());
+    expect_float_column(range.column("a"), std::vector<double>(a.begin() + 56, a.end()));
+    expect_float_column(range.column("b"), std::vector<double>(b.begin() + 56, b.end()));
+
+    const auto indexed = parent.view_rows({69, 64, 57, 58, 63, 64, 0, 69});
+    EXPECT_EQ(7u, indexed.blocks(type).front().null_count());
+    const std::vector<double> indexed_a{1, kMissingFloat, 1, 1, kMissingFloat, kMissingFloat, 1, 1};
+    const std::vector<double> indexed_b{kMissingFloat, 2, 5, kMissingFloat, 2, 2, kMissingFloat,
+                                        kMissingFloat};
+    expect_float_column(indexed.column("a"), indexed_a);
+    expect_float_column(indexed.column("b"), indexed_b);
+    EXPECT_EQ(Value(11.0), aggregate_column(indexed.column("b"), "sum"));
+
+    const auto nested = indexed.view_rows(1, 7).view_rows({4, 1, 5, 0});
+    const std::vector<double> nested_a{kMissingFloat, 1, 1, kMissingFloat};
+    expect_float_column(nested.column("a"), nested_a);
+    expect_float_column(nested.column("b"), {2, 5, kMissingFloat, 2});
+    auto changed = nested.column("a");
+    changed.set(0, 3.0);
+    changed.set(1, kMissingFloat);
+    expect_float_column(changed, {3, kMissingFloat, 1, kMissingFloat});
+    expect_float_column(nested.column("a"), nested_a);
+    EXPECT_TRUE(parent.column("a").is_null(64));
+    EXPECT_EQ(Value(1.0), parent.get(57, "a"));
+
+    auto selected = indexed.select({"b", "a"});
+    selected.consolidate();
+    ASSERT_EQ(1u, selected.blocks(type).size());
+    EXPECT_EQ(7u, selected.blocks(type).front().null_count());
+    expect_float_column(selected.column("b"), indexed_b);
+    expect_float_column(selected.column("a"), indexed_a);
+    expect_float_column(indexed.materialize().column("b"), indexed_b);
+    expect_float_column(parent.view_rows({}).column("b"), {});
+  }
+}
+
+TEST(FloatMissingValues, AppendCastReplaceAndDropColumns) {
+  for (const auto type : {ColumnType::Float16, ColumnType::Float32, ColumnType::Float64}) {
+    SCOPED_TRACE(column_type_name(type));
+    std::vector<double> expected(63, 1.0);
+    expected[0] = kMissingFloat;
+    auto block = float_column(type, expected);
+    const auto copy = block;
+    block.append(float_column(type, {kMissingFloat, 8, kMissingFloat, 9}));
+    block.push_back(kMissingFloat);
+    expect_float_column(copy, expected);
+    expected.insert(expected.end(), {kMissingFloat, 8, kMissingFloat, 9, kMissingFloat});
+    expect_float_column(block, expected);
+
+    const auto other_type = type == ColumnType::Float64 ? ColumnType::Float16 : ColumnType::Float64;
+    const auto cast = block.cast(other_type);
+    EXPECT_EQ(other_type, cast.type());
+    expect_float_column(cast, expected);
+    expect_float_column(cast.cast(type), expected);
+
+    std::vector<double> replacement(expected.size(), 2.0);
+    block.add_column(float_column(type, replacement));
+    EXPECT_EQ(4u, block.null_count());
+    const auto slice = block.column(1);
+    replacement[0] = replacement[60] = kMissingFloat;
+    block.replace_column(1, float_column(type, replacement));
+    EXPECT_EQ(6u, block.null_count());
+    expect_float_column(slice, std::vector<double>(expected.size(), 2.0));
+    expect_float_column(block.column(0), expected);
+    block.drop_column(0);
+    expect_float_column(block, replacement);
+  }
+}
+
 const char *kCsv1 = "date,version_python,version_transformers,model_name,model_exporter,"
                     "time_load,time_latency,time_baseline,disc_ort,disc_ort2\n"
                     "2025/01/01,3.13.3,4.52.4,phi3,export,0.51,0.1,0.1,1e-5,1e-5\n"

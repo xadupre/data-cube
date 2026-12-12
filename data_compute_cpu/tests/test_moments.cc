@@ -1,6 +1,7 @@
 #include "data_compute_cpu/moments.h"
 
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -65,11 +66,40 @@ template <typename Float> void test() {
   require(compare(column, Rows::indexed(all_missing)).count == 0, "all missing AVX batch");
   require(std::isnan(compare(column, Rows::contiguous(6, 5)).sample_variance), "infinity");
 
+  // Start at bit 62 so a contiguous four-lane load crosses a bitmap word.
+  const std::array<Float, 7> slice{1, 999, 2, nan, 3, 4, 5};
+  const std::array<uint8_t, 7> slice_mask{1, 0, 1, 1, 1, 1, 1};
+  const std::array<uint64_t, 2> bits{uint64_t{1} << 63, uint64_t{1} << 1};
+  const ColumnView<Float> tracked{std::as_bytes(std::span(slice)), {}, MissingBits{bits, 62}};
+  for (const auto rows : {Rows::contiguous(0, slice.size()), Rows::indexed(indexed)}) {
+    const auto legacy = compare(ColumnView<Float>::from_values(slice, slice_mask), rows);
+    const auto cached = compare(tracked, rows);
+    require(cached.count == legacy.count && equal(cached.mean, legacy.mean) &&
+                equal(cached.sample_variance, legacy.sample_variance),
+            "packed validity matches NaN and byte-mask detection");
+  }
+  if constexpr (std::numeric_limits<Float>::has_signaling_NaN) {
+    auto masked = slice;
+    masked[1] = std::numeric_limits<Float>::signaling_NaN();
+    const ColumnView<Float> view{std::as_bytes(std::span(masked)), {}, MissingBits{bits, 62}};
+    std::feclearexcept(FE_ALL_EXCEPT);
+    require(compare(view, Rows::contiguous(0, masked.size())).count == 5,
+            "skip a masked signaling NaN");
+    require((std::fetestexcept(FE_INVALID) & FE_INVALID) == 0,
+            "a masked payload must not raise a floating-point exception");
+  }
+
   for (const auto data : {std::array<Float, 5>{max, -max, max, -max, 1},
                           std::array<Float, 5>{tiny, -tiny, tiny, -tiny, 0},
                           std::array<Float, 5>{base, base, base, base, next},
                           std::array<Float, 5>{max, 1, -max, 2, 3}}) {
-    compare(ColumnView<Float>::from_values(data), Rows::contiguous(0, data.size()));
+    const auto rows = Rows::contiguous(0, data.size());
+    const auto legacy = compare(ColumnView<Float>::from_values(data), rows);
+    const auto complete =
+        compare(ColumnView<Float>{std::as_bytes(std::span(data)), {}, MissingBits{}}, rows);
+    require(complete.count == legacy.count && equal(complete.mean, legacy.mean) &&
+                equal(complete.sample_variance, legacy.sample_variance),
+            "complete path preserves ordered wide moments");
   }
 }
 
@@ -108,6 +138,7 @@ void test_float16() {
 } // namespace
 
 int main(int argc, char **argv) {
+  require(MissingBits{}.present(0), "an empty bitmap certifies that all cells are present");
   const auto backend = moments_backend(4);
   if (argc == 2 && std::string_view(argv[1]) == "--require-avx")
     require(backend == Backend::Avx, "AVX was required but not selected");

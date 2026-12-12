@@ -158,6 +158,11 @@ private:
   void promote_for(const Value &value);
   bool uses_numeric_bytes() const;
   void set_numeric(size_t index, const Value &value);
+  bool tracks_float_missing() const;
+  bool raw_float_missing(size_t index) const;
+  std::span<const uint64_t> float_metadata(size_t column) const;
+  void rebuild_float_missing(bool normalize_mask = false);
+  void cache_view_null_counts();
 
   ColumnType type_;
   size_t num_rows_;
@@ -167,6 +172,7 @@ private:
   size_t physical_rows_ = 0;
   size_t row_start_ = 0;
   std::shared_ptr<const std::vector<size_t>> row_indices_;
+  std::shared_ptr<const size_t[]> view_null_counts_;
 };
 
 } // namespace data_cube

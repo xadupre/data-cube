@@ -4,17 +4,32 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <span>
 
 #include "data_compute_cpu/float16.h"
 
 namespace data_compute_cpu {
 
+/// Preclassified missing cells (one bit per cell, set for missing).
+/// An empty span certifies that all cells are present. When supplied to moments,
+/// it replaces the byte mask and NaN detection; it must account for both.
+struct MissingBits {
+  std::span<const uint64_t> words;
+  size_t offset = 0;
+
+  bool present(size_t row) const {
+    const size_t bit = offset + row;
+    return words.empty() || ((words[bit / 64] >> (bit % 64)) & 1) == 0;
+  }
+};
+
 /// Borrowed native-endian IEEE cells; bytes need not be aligned or contain live Float objects.
 /// The optional mask has one byte per cell (zero = missing); NaNs are always missing.
 template <typename Float> struct ColumnView {
   std::span<const std::byte> bytes;
   std::span<const uint8_t> valid = {};
+  std::optional<MissingBits> missing = {};
 
   static ColumnView from_values(std::span<const Float> values,
                                 std::span<const uint8_t> valid = {}) {
@@ -25,6 +40,10 @@ template <typename Float> struct ColumnView {
   Float operator[](size_t row) const {
     if (!valid.empty() && valid[row] == 0)
       return std::numeric_limits<Float>::quiet_NaN();
+    return value_at(row);
+  }
+
+  Float value_at(size_t row) const {
     Float value;
     std::memcpy(&value, bytes.data() + row * sizeof(Float), sizeof(Float));
     return value;
@@ -35,11 +54,16 @@ template <typename Float> struct ColumnView {
 struct Float16View {
   std::span<const std::byte> bytes;
   std::span<const uint8_t> valid = {};
+  std::optional<MissingBits> missing = {};
 
   /// Widens an in-bounds value exactly, returning NaN for a masked cell.
   float operator[](size_t row) const {
     if (!valid.empty() && valid[row] == 0)
       return std::numeric_limits<float>::quiet_NaN();
+    return value_at(row);
+  }
+
+  float value_at(size_t row) const {
     uint16_t code;
     std::memcpy(&code, bytes.data() + row * sizeof(code), sizeof(code));
     return float16_to_float(code);

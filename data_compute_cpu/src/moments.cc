@@ -31,22 +31,30 @@ bool cpu_has_avx() {
 }
 #endif
 
-template <typename Column> Moments reduce_scalar(Column column, Rows rows, bool variance) {
+template <detail::InputValidity validity, typename Column>
+Moments reduce_scalar(Column column, Rows rows, bool variance) {
   Moments result{0, detail::missing, detail::missing, Backend::Scalar};
   long double sum = 0;
-  for (size_t i = 0; i < rows.size(); ++i) {
-    const auto x = column[rows[i]];
-    if (!std::isnan(x)) {
+  for (size_t i = 0; i < rows.size(); ++i)
+    detail::visit_cell<validity>(column, rows[i], [&](auto x) {
       sum += x;
-      ++result.count;
-    }
-  }
+      if constexpr (validity != detail::InputValidity::Complete)
+        ++result.count;
+    });
+  if constexpr (validity == detail::InputValidity::Complete)
+    result.count = rows.size();
   if (result.count)
     result.mean = sum / static_cast<long double>(result.count);
   if (variance && result.count > 1)
-    result.sample_variance = detail::scalar_squares(column, rows, result.mean) /
+    result.sample_variance = detail::scalar_squares<validity>(column, rows, result.mean) /
                              static_cast<long double>(result.count - 1);
   return result;
+}
+
+template <typename Column> Moments scalar(Column column, Rows rows, bool variance) {
+  return detail::dispatch_validity(column, [&]<detail::InputValidity validity> {
+    return reduce_scalar<validity>(column, rows, variance);
+  });
 }
 
 template <typename Float>
@@ -57,7 +65,7 @@ Moments reduce(ColumnView<Float> column, Rows rows, bool variance, Dispatch disp
 #else
   (void)dispatch;
 #endif
-  return reduce_scalar(column, rows, variance);
+  return scalar(column, rows, variance);
 }
 
 } // namespace
@@ -85,7 +93,7 @@ Moments moments(ColumnView<double> column, Rows rows, bool variance, Dispatch di
 }
 
 Moments moments(Float16View column, Rows rows, bool variance) {
-  return reduce_scalar(column, rows, variance);
+  return scalar(column, rows, variance);
 }
 
 } // namespace data_compute_cpu

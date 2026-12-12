@@ -62,3 +62,14 @@ plt.show()
 # .. code-block:: bash
 #
 #     PYTHONPATH=. python examples/benchmark_reductions.py
+#
+# For native whole-column and indexed timings plus construction and per-cell
+# mutation costs, build ``examples/benchmark_moments`` against the installed C++
+# library and run ``benchmark_moments --reductions``. The indexed case visits
+# all rows in reverse order and includes index validation.
+#
+# Float16, float32 and float64 blocks store one 64-bit missing count and
+# ``ceil(rows / 64)`` 64-bit bitmap words per nonempty column. This is roughly
+# one bit per cell plus the count and up to 63 padding bits. The bitmap is
+# shared by snapshots; row views additionally cache one count per column.
+# Float16 and float32 keep their existing byte masks for storage APIs.
