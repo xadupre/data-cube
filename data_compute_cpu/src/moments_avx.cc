@@ -19,8 +19,9 @@
 namespace data_compute_cpu::detail {
 namespace {
 
-template <typename Float> AVX_TARGET __m256d load(ColumnView<Float> column, Rows rows, size_t i) {
-  if (rows.is_contiguous() && column.valid.empty()) {
+template <InputValidity validity, typename Float>
+AVX_TARGET __m256d load(const ColumnView<Float> &column, Rows rows, size_t i) {
+  if (rows.is_contiguous() && (validity == InputValidity::Complete || column.valid.empty())) {
     const auto *data = column.bytes.data() + rows[i] * sizeof(Float);
     if constexpr (sizeof(Float) == sizeof(float)) {
       __m128 values;
@@ -33,35 +34,48 @@ template <typename Float> AVX_TARGET __m256d load(ColumnView<Float> column, Rows
     }
   }
   // AVX has no gather instruction. Pack just one register from the selected rows.
-  return _mm256_setr_pd(column[rows[i]], column[rows[i + 1]], column[rows[i + 2]],
-                        column[rows[i + 3]]);
+  if constexpr (validity == InputValidity::Detect)
+    return _mm256_setr_pd(column[rows[i]], column[rows[i + 1]], column[rows[i + 2]],
+                          column[rows[i + 3]]);
+  else
+    return _mm256_setr_pd(column.value_at(rows[i]), column.value_at(rows[i + 1]),
+                          column.value_at(rows[i + 2]), column.value_at(rows[i + 3]));
 }
 
-template <typename Float>
+template <InputValidity validity> AVX_TARGET int present_lanes(__m256d values) {
+  if constexpr (validity == InputValidity::Complete)
+    return (1 << lanes) - 1;
+  else
+    return _mm256_movemask_pd(_mm256_cmp_pd(values, values, _CMP_ORD_Q));
+}
+
+template <InputValidity validity, typename Float>
 AVX_TARGET Moments reduce_avx(ColumnView<Float> column, Rows rows, bool variance) {
   const size_t end = rows.size() - rows.size() % lanes;
   Moments result{0, missing, missing, Backend::Avx};
   long double sum = 0;
   for (size_t i = 0; i < end; i += lanes) {
-    const auto values = load(column, rows, i);
-    const int present = _mm256_movemask_pd(_mm256_cmp_pd(values, values, _CMP_ORD_Q));
+    const auto values = load<validity>(column, rows, i);
+    const int present = present_lanes<validity>(values);
     double cells[lanes];
     _mm256_storeu_pd(cells, values);
     // Do not reassociate/narrow the original wide summation, even for indexed rows.
     for (size_t j = 0; j < lanes; ++j) {
       if (present & (1 << j)) {
         sum += cells[j];
-        ++result.count;
+        if constexpr (validity != InputValidity::Complete)
+          ++result.count;
       }
     }
   }
-  for (size_t i = end; i < rows.size(); ++i) {
-    const auto x = column[rows[i]];
-    if (!std::isnan(x)) {
+  for (size_t i = end; i < rows.size(); ++i)
+    visit_cell<validity>(column, rows[i], [&](auto x) {
       sum += x;
-      ++result.count;
-    }
-  }
+      if constexpr (validity != InputValidity::Complete)
+        ++result.count;
+    });
+  if constexpr (validity == InputValidity::Complete)
+    result.count = rows.size();
   if (result.count)
     result.mean = sum / static_cast<long double>(result.count);
   if (!variance || result.count < 2)
@@ -69,8 +83,8 @@ AVX_TARGET Moments reduce_avx(ColumnView<Float> column, Rows rows, bool variance
 
   const auto center = static_cast<double>(result.mean);
   if (!std::isfinite(center)) {
-    result.sample_variance =
-        scalar_squares(column, rows, result.mean) / static_cast<long double>(result.count - 1);
+    result.sample_variance = scalar_squares<validity>(column, rows, result.mean) /
+                             static_cast<long double>(result.count - 1);
     return result;
   }
   // The high-part subtraction is exact for same-sign values within a factor
@@ -87,8 +101,8 @@ AVX_TARGET Moments reduce_avx(ColumnView<Float> column, Rows rows, bool variance
   const auto upper = _mm256_set1_pd(center < 0 ? center / 2 : twice);
   long double squared = 0;
   for (size_t i = 0; i < end; i += lanes) {
-    const auto values = load(column, rows, i);
-    const int present = _mm256_movemask_pd(_mm256_cmp_pd(values, values, _CMP_ORD_Q));
+    const auto values = load<validity>(column, rows, i);
+    const int present = present_lanes<validity>(values);
     if constexpr (!wide) {
       const auto delta = _mm256_sub_pd(values, hi);
       double squares[lanes];
@@ -119,18 +133,21 @@ AVX_TARGET Moments reduce_avx(ColumnView<Float> column, Rows rows, bool variance
     }
   }
   const auto divisor = static_cast<long double>(result.count - 1);
-  result.sample_variance = scalar_squares(column, rows, result.mean, end, squared) / divisor;
+  result.sample_variance =
+      scalar_squares<validity>(column, rows, result.mean, end, squared) / divisor;
   return result;
 }
 
 } // namespace
 
 AVX_ENTRY Moments avx_moments(ColumnView<float> column, Rows rows, bool variance) {
-  return reduce_avx(column, rows, variance);
+  return column.missing ? reduce_avx<InputValidity::Complete>(column, rows, variance)
+                        : reduce_avx<InputValidity::Detect>(column, rows, variance);
 }
 
 AVX_ENTRY Moments avx_moments(ColumnView<double> column, Rows rows, bool variance) {
-  return reduce_avx(column, rows, variance);
+  return column.missing ? reduce_avx<InputValidity::Complete>(column, rows, variance)
+                        : reduce_avx<InputValidity::Detect>(column, rows, variance);
 }
 
 } // namespace data_compute_cpu::detail

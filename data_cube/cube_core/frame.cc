@@ -627,6 +627,7 @@ namespace {
 
 using data_compute_cpu::ColumnView;
 using data_compute_cpu::Float16View;
+using data_compute_cpu::MissingBits;
 using data_compute_cpu::Rows;
 
 bool has_native_float_view(const ColumnBlock &column) {
@@ -635,9 +636,15 @@ bool has_native_float_view(const ColumnBlock &column) {
           column.type() == ColumnType::Float16);
 }
 
-template <typename Column>
+template <bool complete, typename Column>
 Value aggregate_float(Column column, Rows rows, const std::string &aggregation) {
-  using Float = decltype(column[size_t{0}]);
+  using Float = decltype(column.value_at(size_t{0}));
+  const auto present = [&](size_t row) {
+    if constexpr (complete)
+      return true;
+    else
+      return column.missing->present(row);
+  };
   if (aggregation == "mean" || aggregation == "var" || aggregation == "std") {
     const bool variance = aggregation != "mean";
     const auto result = data_compute_cpu::moments(column, rows, variance);
@@ -647,46 +654,60 @@ Value aggregate_float(Column column, Rows rows, const std::string &aggregation) 
                                                     : std::sqrt(result.sample_variance));
   }
   if (aggregation == "count") {
-    int64_t count = 0;
-    for (size_t i = 0; i < rows.size(); ++i)
-      count += !std::isnan(column[rows[i]]);
-    return count;
+    if constexpr (complete) {
+      return static_cast<int64_t>(rows.size());
+    } else {
+      int64_t count = 0;
+      for (size_t i = 0; i < rows.size(); ++i)
+        count += present(rows[i]);
+      return count;
+    }
   }
   if (aggregation == "sum") {
     long double sum = 0;
     for (size_t i = 0; i < rows.size(); ++i) {
-      const Float value = column[rows[i]];
-      if (!std::isnan(value))
-        sum += value;
+      const size_t row = rows[i];
+      if (present(row))
+        sum += column.value_at(row);
     }
     return static_cast<double>(sum);
   }
   if (aggregation == "first" || aggregation == "last") {
     const bool last = aggregation == "last";
     for (size_t i = 0; i < rows.size(); ++i) {
-      const Float value = column[rows[last ? rows.size() - 1 - i : i]];
-      if (!std::isnan(value))
-        return static_cast<double>(value);
+      const size_t row = rows[last ? rows.size() - 1 - i : i];
+      if (present(row))
+        return static_cast<double>(column.value_at(row));
     }
     return {};
   }
   if (aggregation == "min" || aggregation == "max") {
     const bool min = aggregation == "min";
-    Float best = std::numeric_limits<Float>::quiet_NaN();
-    for (size_t i = 0; i < rows.size(); ++i) {
-      const Float value = column[rows[i]];
-      if (!std::isnan(value) && (std::isnan(best) || (min ? value < best : value > best)))
+    size_t i = 0;
+    while (i < rows.size() && !present(rows[i]))
+      ++i;
+    if (i == rows.size())
+      return {};
+    Float best = column.value_at(rows[i]);
+    for (++i; i < rows.size(); ++i) {
+      const size_t row = rows[i];
+      if (!present(row))
+        continue;
+      const Float value = column.value_at(row);
+      if (min ? value < best : value > best)
         best = value;
     }
-    return std::isnan(best) ? Value{} : Value(static_cast<double>(best));
+    return static_cast<double>(best);
   }
   if (aggregation == "nunique") {
     using Bits = std::conditional_t<sizeof(Float) == sizeof(uint32_t), uint32_t, uint64_t>;
     std::unordered_set<Bits> unique;
     for (size_t i = 0; i < rows.size(); ++i) {
-      const Float value = column[rows[i]];
-      if (!std::isnan(value))
+      const size_t row = rows[i];
+      if (present(row)) {
+        const Float value = column.value_at(row);
         unique.insert(std::bit_cast<Bits>(value == 0 ? Float{0} : value));
+      }
     }
     return static_cast<int64_t>(unique.size());
   }
@@ -694,9 +715,9 @@ Value aggregate_float(Column column, Rows rows, const std::string &aggregation) 
     std::vector<Float> values;
     values.reserve(rows.size());
     for (size_t i = 0; i < rows.size(); ++i) {
-      const Float value = column[rows[i]];
-      if (!std::isnan(value))
-        values.push_back(value);
+      const size_t row = rows[i];
+      if (present(row))
+        values.push_back(column.value_at(row));
     }
     if (values.empty())
       return std::numeric_limits<double>::quiet_NaN();
@@ -719,6 +740,16 @@ struct ColumnReduction {
   }
 
   static Value native_float(const ColumnBlock &column, Rows rows, const std::string &aggregation) {
+    const size_t missing = column.null_count();
+    if (aggregation == "count" && rows.is_contiguous() && rows.size() == column.num_rows_)
+      return static_cast<int64_t>(rows.size() - missing);
+    if (missing == column.num_rows_)
+      rows = Rows::contiguous(0, 0);
+    return native_float_values(column, rows, aggregation, missing == 0 || rows.size() == 0);
+  }
+
+  static Value native_float_values(const ColumnBlock &column, Rows rows,
+                                   const std::string &aggregation, bool complete) {
     if (!column.is_contiguous()) {
       std::vector<size_t> mapped;
       mapped.reserve(rows.size());
@@ -731,15 +762,22 @@ struct ColumnReduction {
       backing.num_rows_ = column.stride();
       backing.physical_rows_ = backing.row_start_ = 0;
       backing.row_indices_.reset();
-      return native_float(backing, Rows::indexed(mapped), aggregation);
+      backing.view_null_counts_.reset();
+      return native_float_values(backing, Rows::indexed(mapped), aggregation, complete);
     }
+    const MissingBits missing =
+        complete ? MissingBits{}
+                 : MissingBits{column.float_metadata(0).subspan(1), column.row_start_};
+    const auto reduce = [&](auto view) {
+      return complete ? aggregate_float<true>(view, rows, aggregation)
+                      : aggregate_float<false>(view, rows, aggregation);
+    };
     if (column.type() == ColumnType::Float64)
-      return aggregate_float(ColumnView<double>::from_values(column.doubles()), rows, aggregation);
+      return reduce(ColumnView<double>{std::as_bytes(column.doubles()), {}, missing});
     const auto bytes = std::as_bytes(column.numeric_storage());
-    const auto valid = column.valid();
     if (column.type() == ColumnType::Float16)
-      return aggregate_float(Float16View{bytes, valid}, rows, aggregation);
-    return aggregate_float(ColumnView<float>{bytes, valid}, rows, aggregation);
+      return reduce(Float16View{bytes, {}, missing});
+    return reduce(ColumnView<float>{bytes, {}, missing});
   }
 };
 

@@ -219,6 +219,7 @@ Table Table::view_rows(size_t start, size_t stop) const {
       block.physical_rows_ = block.stride();
       block.row_start_ += start;
       block.num_rows_ = result.num_rows_;
+      block.cache_view_null_counts();
     }
   }
   return result;
@@ -259,6 +260,7 @@ Table Table::view_rows(std::vector<size_t> rows) const {
       block.row_start_ = 0;
       block.row_indices_ = std::move(mapping);
       block.num_rows_ = result.num_rows_;
+      block.cache_view_null_counts();
     }
   }
   return result;

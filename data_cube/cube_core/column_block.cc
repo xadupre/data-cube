@@ -46,6 +46,19 @@ template <typename T> void reserve_for(std::vector<T> &values, size_t size) {
   values.reserve(std::max(size, grown));
 }
 
+// Each physical float column stores its count followed by word-aligned missing bits.
+size_t metadata_words(size_t rows) { return rows ? 2 + (rows - 1) / 64 : 0; }
+
+bool missing_bit(std::span<const uint64_t> metadata, size_t row) {
+  return (metadata[1 + row / 64] >> (row % 64)) & 1;
+}
+
+void write_missing_bit(std::span<uint64_t> metadata, size_t row, bool missing) {
+  auto &word = metadata[1 + row / 64];
+  const uint64_t bit = uint64_t{1} << (row % 64);
+  word = missing ? word | bit : word & ~bit;
+}
+
 } // namespace
 
 struct ColumnBlock::Storage {
@@ -59,6 +72,7 @@ struct ColumnBlock::Storage {
   std::vector<uint8_t> valid;
   std::vector<uint8_t> numeric;
   std::vector<Value> objects;
+  std::vector<uint64_t> float_missing;
 
   std::unordered_map<std::string, int32_t> codes_by_string;
   // Map keys own the strings; their addresses are stable across insertions and rehashes.
@@ -135,10 +149,93 @@ ColumnBlock::ColumnBlock(ColumnType type, size_t num_rows, size_t num_columns)
     storage_->numeric.resize(checked_cells(n, column_type_size(type)));
     storage_->valid.assign(n, 0);
   }
+  if (tracks_float_missing() && n != 0) {
+    const size_t words = metadata_words(num_rows);
+    storage_->float_missing.assign(checked_cells(words, num_columns), ~uint64_t{0});
+    for (size_t c = 0; c < num_columns; ++c)
+      storage_->float_missing[c * words] = num_rows;
+  }
 }
 
 bool ColumnBlock::uses_numeric_bytes() const {
   return is_numeric() && type_ != ColumnType::Int64 && type_ != ColumnType::Float64;
+}
+
+bool ColumnBlock::tracks_float_missing() const {
+  return type_ == ColumnType::Float16 || type_ == ColumnType::Float32 ||
+         type_ == ColumnType::Float64;
+}
+
+bool ColumnBlock::raw_float_missing(size_t index) const {
+  if (type_ == ColumnType::Float64)
+    return std::isnan(storage_->doubles[index]);
+  if (storage_->valid[index] == 0)
+    return true;
+  if (type_ == ColumnType::Float32) {
+    float value;
+    std::memcpy(&value, storage_->numeric.data() + index * sizeof(value), sizeof(value));
+    return std::isnan(value);
+  }
+  uint16_t bits;
+  std::memcpy(&bits, storage_->numeric.data() + index * sizeof(bits), sizeof(bits));
+  return (bits & 0x7fff) > 0x7c00;
+}
+
+std::span<const uint64_t> ColumnBlock::float_metadata(size_t column) const {
+  const size_t rows = stride();
+  if (rows == 0)
+    return {};
+  const size_t words = metadata_words(rows);
+  return std::span<const uint64_t>(storage_->float_missing)
+      .subspan((offset_ / rows + column) * words, words);
+}
+
+void ColumnBlock::rebuild_float_missing(bool normalize_mask) {
+  const size_t words = metadata_words(num_rows_);
+  storage_->float_missing.assign(checked_cells(words, num_columns_), 0);
+  if (words == 0)
+    return;
+  for (size_t c = 0; c < num_columns_; ++c) {
+    auto metadata = std::span<uint64_t>(storage_->float_missing).subspan(c * words, words);
+    for (size_t r = 0; r < num_rows_; ++r) {
+      if (raw_float_missing(c * num_rows_ + r)) {
+        write_missing_bit(metadata, r, true);
+        ++metadata[0];
+        if (normalize_mask)
+          storage_->valid[c * num_rows_ + r] = 0;
+      }
+    }
+  }
+}
+
+void ColumnBlock::cache_view_null_counts() {
+  if (!tracks_float_missing() || num_rows_ == 0 || num_columns_ == 0) {
+    view_null_counts_.reset();
+    return;
+  }
+  auto counts = std::make_shared<size_t[]>(num_columns_);
+  for (size_t c = 0; c < num_columns_; ++c) {
+    const auto metadata = float_metadata(c);
+    if (metadata[0] == 0)
+      continue;
+    if (metadata[0] == stride()) {
+      counts[c] = num_rows_;
+    } else if (row_indices_) {
+      for (size_t r = 0; r < num_rows_; ++r)
+        counts[c] += missing_bit(metadata, physical_row(r));
+    } else {
+      size_t row = row_start_;
+      const size_t end = row + num_rows_;
+      while (row < end) {
+        const size_t bit = row % 64;
+        const size_t length = std::min(64 - bit, end - row);
+        const uint64_t mask = ~uint64_t{0} >> (64 - length);
+        counts[c] += std::popcount((metadata[1 + row / 64] >> bit) & mask);
+        row += length;
+      }
+    }
+  }
+  view_null_counts_ = std::move(counts);
 }
 
 ColumnBlock ColumnBlock::from_numeric(ColumnType type, std::vector<uint8_t> bytes,
@@ -162,12 +259,18 @@ ColumnBlock ColumnBlock::from_numeric(ColumnType type, std::vector<uint8_t> byte
       for (size_t i = 0; i < rows; ++i)
         if (!valid[i])
           result.storage_->doubles[i] = std::nan("");
+      result.rebuild_float_missing();
     }
     return result;
   }
-  ColumnBlock result(type, rows);
+  ColumnBlock result(type, 0);
+  result.num_rows_ = rows;
   result.storage_->numeric = std::move(bytes);
   result.storage_->valid = std::move(valid);
+  if (result.tracks_float_missing()) {
+    result.rebuild_float_missing(true);
+    return result;
+  }
   // Decode every valid cell to validate low-bit encodings at the public boundary.
   for (size_t i = 0; i < rows; ++i)
     if (result.storage_->valid[i] && data_cube::is_null(result.get(i)))
@@ -198,6 +301,7 @@ ColumnBlock ColumnBlock::from_doubles(std::vector<double> values) {
   ColumnBlock c(ColumnType::Float64, 0);
   c.num_rows_ = values.size();
   c.storage_->doubles = std::move(values);
+  c.rebuild_float_missing();
   return c;
 }
 
@@ -295,6 +399,9 @@ ColumnBlock ColumnBlock::column(size_t index) const {
   ColumnBlock result = *this;
   result.offset_ += index * stride();
   result.num_columns_ = 1;
+  if (view_null_counts_)
+    result.view_null_counts_ =
+        std::shared_ptr<const size_t[]>(view_null_counts_, view_null_counts_.get() + index);
   return result;
 }
 
@@ -399,6 +506,11 @@ void ColumnBlock::detach() {
                          storage_->objects.begin() + offset_ + cells);
   if (uses_numeric_bytes())
     copy->numeric = numeric_bytes();
+  if (tracks_float_missing() && cells != 0) {
+    const size_t words = metadata_words(num_rows_);
+    const auto first = float_metadata(0).data();
+    copy->float_missing.assign(first, first + num_columns_ * words);
+  }
   storage_ = std::move(copy);
   offset_ = 0;
 }
@@ -413,8 +525,12 @@ bool ColumnBlock::is_null(size_t row, size_t column) const {
 }
 
 bool ColumnBlock::is_null_at(size_t index) const {
-  if (type_ == ColumnType::Float64)
-    return std::isnan(storage_->doubles[index]);
+  if (tracks_float_missing()) {
+    const size_t rows = stride();
+    const auto metadata = std::span<const uint64_t>(storage_->float_missing)
+                              .subspan(index / rows * metadata_words(rows));
+    return missing_bit(metadata, index % rows);
+  }
   if (type_ == ColumnType::String)
     return storage_->string_codes[index] == missing_string;
   if (type_ == ColumnType::Object)
@@ -430,13 +546,14 @@ bool ColumnBlock::is_null_at(size_t index) const {
 
 size_t ColumnBlock::null_count() const {
   size_t n = 0;
-  if (!is_contiguous()) {
+  if (tracks_float_missing()) {
+    if (num_rows_ != 0)
+      for (size_t c = 0; c < num_columns_; ++c)
+        n += view_null_counts_ ? view_null_counts_[c] : float_metadata(c)[0];
+  } else if (!is_contiguous()) {
     for (size_t c = 0; c < num_columns_; ++c)
       for (size_t r = 0; r < num_rows_; ++r)
         n += is_null(r, c);
-  } else if (type_ == ColumnType::Float64) {
-    for (double value : doubles())
-      n += std::isnan(value) ? 1 : 0;
   } else if (type_ == ColumnType::String) {
     const auto codes = string_codes();
     n = static_cast<size_t>(std::count(codes.begin(), codes.end(), missing_string));
@@ -608,6 +725,10 @@ void ColumnBlock::push_back(const Value &value) {
   detach();
   const bool null = data_cube::is_null(value);
   const size_t new_size = num_rows_ + 1;
+  const bool tracked = tracks_float_missing();
+  const size_t words = metadata_words(new_size);
+  if (tracked)
+    reserve_for(storage_->float_missing, words);
   switch (type_) {
   case ColumnType::Float64:
     storage_->doubles.push_back(null ? std::nan("") : value_as_double(value));
@@ -638,6 +759,7 @@ void ColumnBlock::push_back(const Value &value) {
     break;
   default: {
     const size_t width = column_type_size(type_);
+    reserve_for(storage_->valid, new_size);
     storage_->numeric.resize(checked_cells(new_size, width));
     storage_->valid.resize(new_size);
     try {
@@ -649,6 +771,13 @@ void ColumnBlock::push_back(const Value &value) {
     }
     break;
   }
+  }
+  if (tracked) {
+    auto &metadata = storage_->float_missing;
+    metadata.resize(words);
+    const bool missing = raw_float_missing(num_rows_);
+    write_missing_bit(metadata, num_rows_, missing);
+    metadata[0] += missing;
   }
   num_rows_ = new_size;
 }
@@ -664,6 +793,14 @@ void ColumnBlock::set(size_t row, size_t column, const Value &value) {
   detach();
   const size_t i = column * num_rows_ + row;
   const bool null = data_cube::is_null(value);
+  const bool tracked = tracks_float_missing();
+  std::span<uint64_t> metadata;
+  bool was_missing = false;
+  if (tracked) {
+    const size_t words = metadata_words(num_rows_);
+    metadata = std::span<uint64_t>(storage_->float_missing).subspan(column * words, words);
+    was_missing = missing_bit(metadata, row);
+  }
   switch (type_) {
   case ColumnType::Float64:
     storage_->doubles[i] = null ? std::nan("") : value_as_double(value);
@@ -692,6 +829,13 @@ void ColumnBlock::set(size_t row, size_t column, const Value &value) {
     set_numeric(i, value);
     break;
   }
+  if (tracked) {
+    const bool missing = raw_float_missing(i);
+    if (missing != was_missing) {
+      write_missing_bit(metadata, row, missing);
+      metadata[0] = metadata[0] - was_missing + missing;
+    }
+  }
 }
 
 void ColumnBlock::append(const ColumnBlock &other) {
@@ -715,6 +859,9 @@ void ColumnBlock::append(const ColumnBlock &other) {
     src = src.cast(type_);
   detach();
   const size_t new_size = num_rows_ + src.num_rows_;
+  const bool tracked = tracks_float_missing();
+  if (tracked)
+    reserve_for(storage_->float_missing, metadata_words(new_size));
   switch (type_) {
   case ColumnType::Float64: {
     const auto values = src.doubles();
@@ -745,10 +892,24 @@ void ColumnBlock::append(const ColumnBlock &other) {
   default: {
     const auto bytes = src.numeric_bytes();
     const auto mask = src.valid();
+    reserve_for(storage_->valid, new_size);
     storage_->numeric.insert(storage_->numeric.end(), bytes.begin(), bytes.end());
     storage_->valid.insert(storage_->valid.end(), mask.begin(), mask.end());
     break;
   }
+  }
+  if (tracked) {
+    auto &metadata = storage_->float_missing;
+    const auto source = src.float_metadata(0);
+    if (num_rows_ % 64)
+      metadata.back() &= (uint64_t{1} << (num_rows_ % 64)) - 1;
+    metadata.resize(metadata_words(new_size));
+    metadata[0] += source[0];
+    if (source[0] != 0) {
+      for (size_t r = 0; r < src.num_rows_; ++r)
+        if (missing_bit(source, r))
+          write_missing_bit(metadata, num_rows_ + r, true);
+    }
   }
   num_rows_ = new_size;
 }
@@ -772,6 +933,10 @@ void ColumnBlock::add_column(const ColumnBlock &column) {
   }
   ColumnBlock src = column.physical_rows_ ? column.materialize() : column;
   detach();
+  const auto metadata =
+      tracks_float_missing() ? src.float_metadata(0) : std::span<const uint64_t>{};
+  if (!metadata.empty())
+    reserve_for(storage_->float_missing, checked_cells(metadata.size(), num_columns_ + 1));
   switch (type_) {
   case ColumnType::Float64: {
     const auto values = src.doubles();
@@ -802,11 +967,14 @@ void ColumnBlock::add_column(const ColumnBlock &column) {
   default: {
     const auto bytes = src.numeric_bytes();
     const auto mask = src.valid();
+    reserve_for(storage_->valid, new_size);
     storage_->numeric.insert(storage_->numeric.end(), bytes.begin(), bytes.end());
     storage_->valid.insert(storage_->valid.end(), mask.begin(), mask.end());
     break;
   }
   }
+  if (!metadata.empty())
+    storage_->float_missing.insert(storage_->float_missing.end(), metadata.begin(), metadata.end());
   num_rows_ = rows;
   ++num_columns_;
 }
@@ -854,6 +1022,11 @@ void ColumnBlock::replace_column(size_t index, const ColumnBlock &column) {
     std::copy(mask.begin(), mask.end(), storage_->valid.begin() + offset);
     break;
   }
+  }
+  if (tracks_float_missing()) {
+    const auto metadata = src.float_metadata(0);
+    std::copy(metadata.begin(), metadata.end(),
+              storage_->float_missing.begin() + index * metadata.size());
   }
 }
 
@@ -910,6 +1083,13 @@ void ColumnBlock::drop_column(size_t index) {
     break;
   }
   }
+  if (tracks_float_missing()) {
+    const size_t words = metadata_words(num_rows_);
+    auto &metadata = storage_->float_missing;
+    if (index + 1 != num_columns_)
+      std::copy_n(metadata.end() - words, words, metadata.begin() + index * words);
+    metadata.resize(metadata.size() - words);
+  }
   --num_columns_;
 }
 
@@ -965,6 +1145,11 @@ ColumnBlock ColumnBlock::merge(const std::vector<ColumnBlock> &blocks) {
         break;
       }
       }
+      if (result.tracks_float_missing()) {
+        const size_t words = metadata_words(rows);
+        std::copy_n(block.float_metadata(0).data(), block.num_columns_ * words,
+                    result.storage_->float_missing.begin() + offset / rows * words);
+      }
     }
     offset += count;
   }
@@ -982,7 +1167,14 @@ ColumnBlock ColumnBlock::materialize() const { return copy_rows(num_rows_, nullp
 
 ColumnBlock ColumnBlock::copy_rows(size_t count, const size_t *rows) const {
   ColumnBlock result(type_, count, num_columns_);
+  const bool tracked = tracks_float_missing() && count != 0;
+  const size_t words = metadata_words(count);
   for (size_t column = 0; column < num_columns_; ++column) {
+    const size_t source_start = offset_ + column * stride();
+    const auto source = tracked ? float_metadata(column) : std::span<const uint64_t>{};
+    auto metadata =
+        tracked ? std::span<uint64_t>(result.storage_->float_missing).subspan(column * words, words)
+                : std::span<uint64_t>{};
     for (size_t row = 0; row < count; ++row) {
       const size_t src = index_of(rows ? rows[row] : row, column);
       const size_t dst = column * count + row;
@@ -1012,6 +1204,10 @@ ColumnBlock ColumnBlock::copy_rows(size_t count, const size_t *rows) const {
         result.storage_->valid[dst] = storage_->valid[src];
         break;
       }
+      }
+      if (tracked && !missing_bit(source, src - source_start)) {
+        write_missing_bit(metadata, row, false);
+        --metadata[0];
       }
     }
   }
@@ -1094,6 +1290,8 @@ ColumnBlock ColumnBlock::cast(ColumnType type) const {
       }
     }
   }
+  if (result.tracks_float_missing())
+    result.rebuild_float_missing();
   return result;
 }
 
