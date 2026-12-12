@@ -103,6 +103,8 @@ buffer and packed missing bitmap from the selected ``ColumnBlock`` without
 materializing a list of ``Value`` objects. It uses cached counts for whole-column
 ``count`` and certifies complete columns so kernels can omit NaN checks. Mixed
 columns use scalar moments that consult the bitmap before loading values.
+Complete float32 columns also use scalar moments when ``long double`` is wider
+than double, avoiding the cost of widening SIMD lanes before the ordered sum.
 Standalone callers can still use a byte mask and input NaN detection. Indexed
 groups keep their original row order and only
 pack four values at a time on the AVX path. Float16 uses the scalar backend and

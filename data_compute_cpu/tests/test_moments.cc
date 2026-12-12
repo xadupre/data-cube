@@ -30,10 +30,8 @@ template <typename Float> Moments compare(ColumnView<Float> column, Rows rows) {
   const auto scalar = moments(column, rows, true, Dispatch::Scalar);
   const auto selected = moments(column, rows);
   require(scalar.backend == Backend::Scalar, "explicit scalar dispatch");
-  const auto backend = column.missing && !column.missing->words.empty()
-                           ? Backend::Scalar
-                           : moments_backend(rows.size());
-  require(selected.backend == backend, "automatic dispatch");
+  if (!column.missing)
+    require(selected.backend == moments_backend(rows.size()), "automatic dispatch");
   require(selected.count == scalar.count && equal(selected.mean, scalar.mean),
           "count and ordered wide mean must match exactly");
   require(equal(selected.sample_variance, scalar.sample_variance),

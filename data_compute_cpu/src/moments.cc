@@ -61,8 +61,13 @@ template <typename Float>
 Moments reduce(ColumnView<Float> column, Rows rows, bool variance, Dispatch dispatch) {
 #ifdef DATA_COMPUTE_CPU_X86_AVX
   // For mixed bitmaps the scalar loop can skip payload loads entirely.
-  if ((!column.missing || column.missing->words.empty()) &&
-      moments_backend(rows.size(), dispatch) == Backend::Avx)
+  // For complete float32 with wider accumulation, scalar loads also avoid
+  // the measured overhead of packing and widening lanes before the ordered sum.
+  constexpr bool wide_float32 =
+      sizeof(Float) == sizeof(float) &&
+      std::numeric_limits<long double>::digits > std::numeric_limits<double>::digits;
+  const bool use_scalar = column.missing && (!column.missing->words.empty() || wide_float32);
+  if (!use_scalar && moments_backend(rows.size(), dispatch) == Backend::Avx)
     return detail::avx_moments(column, rows, variance);
 #else
   (void)dispatch;
