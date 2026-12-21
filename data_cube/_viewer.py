@@ -12,7 +12,7 @@ from .cube_py._cubepy import ColumnType, Duration, Timestamp
 from .data_cube import CubeViewDef
 
 if TYPE_CHECKING:
-    from .data_cube import DataCube
+    import data_cube
 
 _ASSETS = Path(__file__).with_name("_viewer_assets")
 _REDUCERS = ("min", "max", "mean", "median")
@@ -115,7 +115,7 @@ def _iframe(snapshot_json):
 class CubeViewer:
     """A portable snapshot of a loaded cube, with one optional reduced dimension at a time."""
 
-    def __init__(self, cube: "DataCube", values: Sequence[str] | None = None):
+    def __init__(self, cube: "data_cube.DataCube", values: Sequence[str] | None = None):
         self._json = json.dumps(_snapshot(cube, values), ensure_ascii=True, separators=(",", ":"))
 
     def to_json(self) -> str:
