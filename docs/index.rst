@@ -24,6 +24,7 @@ The C++ library can also be used directly without Python.
     :maxdepth: 1
 
     getting_started
+    viewer
     design
     auto_examples/index
     examples_cc/index

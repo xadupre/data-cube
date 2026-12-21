@@ -1,0 +1,70 @@
+:root {
+    color-scheme: light dark;
+    font: 14px system-ui, sans-serif;
+}
+
+body {
+    background: var(--vscode-editor-background, Canvas);
+    color: var(--vscode-editor-foreground, CanvasText);
+}
+
+.controls, .axes, .axis > div, .chip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+}
+
+.controls, .axes {
+    margin-bottom: .65rem;
+}
+
+.axes {
+    align-items: stretch;
+}
+
+.axis {
+    flex: 1 1 16rem;
+    min-width: 0;
+    border: 1px solid GrayText;
+}
+
+.chip {
+    cursor: grab;
+    border: 1px solid GrayText;
+    border-radius: .35rem;
+    padding: .2rem .35rem;
+    overflow-wrap: anywhere;
+}
+
+.grid {
+    overflow: auto;
+    max-height: 65vh;
+}
+
+table {
+    width: max-content;
+    border-collapse: collapse;
+}
+
+caption {
+    text-align: left;
+    font-weight: bold;
+    padding: .4rem 0;
+}
+
+td, th {
+    border: 1px solid GrayText;
+    padding: .3rem .5rem;
+}
+
+th {
+    text-align: left;
+    background: ButtonFace;
+    color: ButtonText;
+}
+
+td {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}

@@ -13,6 +13,9 @@ DataCube
 .. autoclass:: data_cube.CubePlot
     :members:
 
+.. autoclass:: data_cube.CubeViewer
+    :members:
+
 Conversions
 +++++++++++
 

@@ -1,0 +1,33 @@
+{
+  "name": "data-cube-viewer",
+  "displayName": "Data Cube Viewer",
+  "description": "Open interactive snapshots exported by data-cube.",
+  "version": "0.1.1",
+  "publisher": "xadupre",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xadupre/data-cube.git",
+    "directory": "vscode"
+  },
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Visualization"],
+  "main": "./extension.cjs",
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": true },
+    "virtualWorkspaces": { "supported": true }
+  },
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "dataCube.viewer",
+        "displayName": "Data Cube Viewer",
+        "selector": [{ "filenamePattern": "*.cube.json" }],
+        "priority": "default"
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "node prepare.cjs"
+  }
+}

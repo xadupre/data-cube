@@ -61,6 +61,19 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: python -m pytest --durations=10 unittests/python
 
+      - name: Install viewer test dependencies
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
+        run: |
+          python -m pip install sphinx==9.2.0
+          npm ci --prefix unittests/browser
+          npm exec --prefix unittests/browser -- playwright install --with-deps --only-shell chromium
+
+      - name: Test the interactive viewer in Chromium
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: npm test --prefix unittests/browser
+
   cpp_install:
     name: C++ install and consumer (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

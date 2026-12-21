@@ -7,7 +7,7 @@ import enum
 import io
 import warnings
 from operator import index
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import pandas
 from pandas.api.types import is_datetime64_any_dtype
 from ._convert import (
@@ -22,6 +22,9 @@ from ._helper import string_sig
 from ._log_helper import align_dataframe_with, enumerate_csv_files, open_table
 from .cube_py import _cubepy
 from .cube_py._cubepy import Table
+
+if TYPE_CHECKING:
+    from ._viewer import CubeViewer
 
 
 class CubeViewDef:
@@ -505,6 +508,17 @@ class DataCube:
     def describe(self) -> pandas.DataFrame:
         """Basic description of all variables."""
         return frame_to_dataframe(self.cpp.describe())
+
+    def viewer(self, values: Optional[Sequence[str]] = None) -> "CubeViewer":
+        """
+        Creates an interactive snapshot of this loaded cube.
+
+        :param values: numeric or temporal measures to include; by default, all eligible measures
+        :return: a viewer for Jupyter that can also export HTML and JSON
+        """
+        from ._viewer import CubeViewer
+
+        return CubeViewer(self, values)
 
     def cube_time(self, fill_other_dates: bool = False, threshold: float = 1.2) -> "DataCube":
         """

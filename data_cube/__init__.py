@@ -27,3 +27,4 @@ from ._convert import (
 )
 from .data_cube import CubeViewDef, DataCube
 from .cube_plot import CubePlot
+from ._viewer import CubeViewer
