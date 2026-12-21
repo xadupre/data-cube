@@ -85,7 +85,7 @@ jobs:
           cmake -S . -B build/cpp -DCMAKE_BUILD_TYPE=Release -DDATA_CUBE_BUILD_PYTHON=OFF \
             -DDATA_CUBE_BUILD_TESTS=ON -DDATA_CUBE_HARDENING=ON -DCMAKE_INSTALL_PREFIX="$prefix"
           cmake --build build/cpp --config Release --parallel
-          ctest --test-dir build/cpp -C Release --output-on-failure
+          ctest --test-dir build/cpp -C Release --verbose
           if [ "${{ runner.os }}" = "Linux" ]; then
             cmake -S data_compute_cpu -B build/cpu-fma -DCMAKE_CXX_FLAGS=-mfma
             cmake --build build/cpu-fma --target data_compute_cpu --parallel
@@ -93,12 +93,12 @@ jobs:
           cmake --install build/cpp --config Release
           cmake -S unittests/consumer -B build/consumer -DCMAKE_PREFIX_PATH="$prefix"
           cmake --build build/consumer --config Release
-          ctest --test-dir build/consumer -C Release --output-on-failure
+          ctest --test-dir build/consumer -C Release --verbose
           for example in examples/*/; do
             name=$(basename "$example")
             cmake -S "$example" -B "build/examples/$name" -DCMAKE_PREFIX_PATH="$prefix"
             cmake --build "build/examples/$name" --config Release
-            ctest --test-dir "build/examples/$name" -C Release --output-on-failure
+            ctest --test-dir "build/examples/$name" -C Release --verbose
           done
 
   wheel:

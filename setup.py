@@ -130,7 +130,7 @@ class BuildExt(Command):
                 str(build_temp),
                 "--build-config",
                 "Release",
-                "--output-on-failure",
+                "--verbose",
             ]
             if self.parallel is not None:
                 ctest_cmd += ["--parallel", str(self.parallel)]
