@@ -61,7 +61,7 @@ jobs:
             -DDATA_CUBE_BUILD_TESTS=ON -DDATA_CUBE_HARDENING=ON \
             -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/dist/data-cube-cpp" ${CMAKE_EXTRA}
           cmake --build build/cpp --config Release --parallel
-          ctest --test-dir build/cpp -C Release --output-on-failure
+          ctest --test-dir build/cpp -C Release --verbose
           cmake --install build/cpp --config Release
 
       - name: Archive (Linux / macOS)
