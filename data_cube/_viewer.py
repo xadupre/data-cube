@@ -42,7 +42,10 @@ def _snapshot(cube, values):
     measures = {
         name: block
         for name in cube.values
-        if (block := table.column(name)).is_numeric
+        if (
+            (block := table.column(name)).is_numeric
+            and block.type not in (ColumnType.COMPLEX64, ColumnType.COMPLEX128)
+        )
         or block.type in (ColumnType.DateTime, ColumnType.Duration)
     }
     if isinstance(values, str):
