@@ -32,22 +32,39 @@ Table build_table() {
   return Table::from_records(rows);
 }
 
-/// Prints one line per group: the dimension values, then one number per reduction.
-void print_groups(const Table &table, const std::vector<std::string> &keys,
-                  const std::vector<size_t> &first_rows,
-                  const std::vector<std::pair<std::string, ColumnBlock>> &reduced) {
-  for (const auto &key : keys)
-    std::cout << key << '\t';
-  for (const auto &[name, column] : reduced)
-    std::cout << name << '\t';
-  std::cout << '\n';
-  for (size_t g = 0; g < first_rows.size(); ++g) {
-    for (const auto &key : keys)
-      std::cout << value_to_string(table.get(first_rows[g], key)) << '\t';
-    for (const auto &[name, column] : reduced)
-      std::cout << value_to_string(column.get(g)) << '\t';
-    std::cout << '\n';
+/// The dimensions of a table: its text and date columns.
+std::vector<std::string> dimensions(const Table &table) {
+  std::vector<std::string> res;
+  for (const auto &name : table.names()) {
+    const ColumnType type = table.column(name).type();
+    if (type == ColumnType::String || type == ColumnType::DateTime)
+      res.push_back(name);
   }
+  return res;
+}
+
+/// Reduces one dimension of a measure, once per operation. The groups are defined by all
+/// the other dimensions, which are the first columns of the result.
+Table reduce(const Table &table, const std::string &dimension, const std::string &measure,
+             const std::vector<std::string> &operations) {
+  std::vector<std::string> keys;
+  for (const auto &name : dimensions(table)) {
+    if (name != dimension)
+      keys.push_back(name);
+  }
+  std::vector<size_t> codes; // a single group without any other dimension
+  const std::vector<size_t> first_rows = table.group_by(keys, &codes);
+  std::vector<std::vector<size_t>> groups(first_rows.size());
+  for (size_t row = 0; row < codes.size(); ++row)
+    groups[codes[row]].push_back(row);
+
+  Table res;
+  for (const auto &key : keys)
+    res.add_column(key, table.column(key).take(first_rows));
+  for (const auto &operation : operations)
+    res.add_column(measure + "_" + operation,
+                   aggregate_groups(table.column(measure), groups, operation));
+  return res;
 }
 
 } // namespace
@@ -58,35 +75,18 @@ int main(int argc, char **argv) {
     const Table table = argc > 1 ? read_csv(argv[1]) : build_table();
     std::cout << "-- table\n" << table.to_string() << "\n";
 
-    // 2. Reduces the dimension "model" with several operations. The groups are defined
-    //    by the remaining dimensions, like the viewer does when a dimension is moved
-    //    to its Reduction zone.
-    const std::vector<std::string> keys = {"device"};
-    std::vector<size_t> codes;
-    const std::vector<size_t> first_rows = table.group_by(keys, &codes);
-    std::vector<std::vector<size_t>> groups(first_rows.size());
-    for (size_t row = 0; row < codes.size(); ++row)
-      groups[codes[row]].push_back(row);
-
-    std::vector<std::pair<std::string, ColumnBlock>> reduced;
-    for (const std::string operation : {"sum", "min", "max", "mean", "median"})
-      reduced.emplace_back("latency_" + operation,
-                           aggregate_groups(table.column("latency"), groups, operation));
-    std::cout << "-- latency reduced over model\n";
-    print_groups(table, keys, first_rows, reduced);
+    // 2. Reduces the dimension "model" with several operations, like the viewer does when
+    //    a dimension is moved to its Reduction zone.
+    std::cout
+        << "-- latency reduced over model\n"
+        << reduce(table, "model", "latency", {"sum", "min", "max", "mean", "median"}).to_string()
+        << "\n";
 
     // 3. Chains reductions from left to right: the sum over "model" feeds the mean over
     //    "device", as the viewer does when two dimensions are in its Reduction zone.
-    const ColumnBlock per_device = aggregate_groups(table.column("memory"), groups, "sum");
-    const std::vector<std::vector<size_t>> everything = {[&] {
-      std::vector<size_t> all(per_device.size());
-      for (size_t i = 0; i < all.size(); ++i)
-        all[i] = i;
-      return all;
-    }()};
-    const ColumnBlock overall = aggregate_groups(per_device, everything, "mean");
+    const Table per_device = reduce(table, "model", "memory", {"sum"});
     std::cout << "-- memory: sum over model, then mean over device\n"
-              << value_to_string(overall.get(0)) << "\n";
+              << reduce(per_device, "device", "memory_sum", {"mean"}).to_string() << "\n";
     return 0;
   } catch (const std::exception &error) {
     std::cerr << "error: " << error.what() << "\n";

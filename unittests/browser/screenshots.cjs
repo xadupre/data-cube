@@ -4,7 +4,7 @@
 const { mkdirSync, readFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { join, resolve } = require("node:path");
-const { chromium } = require("@playwright/test");
+const { chromium, expect } = require("@playwright/test");
 const { webviewHtml } = require("../../vscode/dist/webview.js");
 const { createCube } = require("../../vscode/dist/native.js");
 
@@ -89,7 +89,8 @@ async function main() {
             document.body.prepend(tab);
         });
         await page.locator('th.dimension:text-is("date")').dragTo(page.getByRole("group", { name: "Reduction" }));
-        await page.locator('th.dimension:text-is("date")').waitFor({ state: "detached" }).catch(() => {});
+        // The addon answers asynchronously: the picture must show the reduced table.
+        await expect(page.locator("tbody tr").first().locator("td")).toHaveText(["48", "460"]);
         await page.screenshot({ path: join(out, "vscode.png") });
     } finally {
         await browser.close();

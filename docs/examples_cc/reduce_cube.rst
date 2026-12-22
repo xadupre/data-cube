@@ -52,8 +52,33 @@ Without argument:
 .. code-block:: text
 
     -- latency reduced over model
-    device	latency_sum	latency_min	latency_max	latency_mean	latency_median	
-    cpu	16.0	2.0	8.0	5.333333333333333	6.0	
-    gpu	16.0	1.0	12.0	5.333333333333333	3.0	
+       device  latency_sum  latency_min  latency_max       latency_mean  latency_median
+    0     cpu         16.0          2.0          8.0  5.333333333333333             6.0
+    1     gpu         16.0          1.0         12.0  5.333333333333333             3.0
+    [2 rows x 6 columns]
     -- memory: sum over model, then mean over device
-    445.0
+       memory_sum_mean
+    0            445.0
+    [1 rows x 1 columns]
+
+With ``data.csv``, the date is another dimension: every reduction keeps it.
+
+.. code-block:: text
+
+    -- latency reduced over model
+             date  device  latency_sum  latency_min  latency_max  latency_mean  latency_median
+    0  2026-01-01     cpu           10            2            8           5.0             5.0
+    1  2026-01-02     cpu            6            6            6           6.0             6.0
+    2  2026-01-03     cpu           10           10           10          10.0            10.0
+    3  2026-01-04     cpu           30           30           30          30.0            30.0
+    4  2026-01-01     gpu           13            1           12           6.5             6.5
+    5  2026-01-02     gpu            8            3            5           4.0             4.0
+    6  2026-01-03     gpu            4            4            4           4.0             4.0
+    [7 rows x 7 columns]
+    -- memory: sum over model, then mean over device
+             date  memory_sum_mean
+    0  2026-01-01            285.0
+    1  2026-01-02            255.0
+    2  2026-01-03            170.0
+    3  2026-01-04            130.0
+    [4 rows x 2 columns]

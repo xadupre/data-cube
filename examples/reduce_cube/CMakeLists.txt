@@ -28,3 +28,6 @@ target_link_libraries(reduce_cube PRIVATE data_cube::lib_data_cube)
 enable_testing()
 add_test(NAME reduce_cube COMMAND reduce_cube)
 add_test(NAME reduce_cube_csv COMMAND reduce_cube "${CMAKE_CURRENT_SOURCE_DIR}/data.csv")
+# The mean over the devices of the sums over the models, for every date.
+set_tests_properties(reduce_cube_csv PROPERTIES
+    PASS_REGULAR_EXPRESSION "285\\.0.*255\\.0.*170\\.0.*130\\.0")
