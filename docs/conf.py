@@ -17,6 +17,7 @@ today_fmt = "%Y-%m-%d"
 
 extensions = [
     "breathe",
+    "data_cube.sphinx_viewer",
     "myst_parser",
     "sphinx.ext.autodoc",
     "sphinx.ext.githubpages",

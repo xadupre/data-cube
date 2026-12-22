@@ -146,6 +146,13 @@ cython_debug/
 # Ruff stuff:
 .ruff_cache/
 
+# Viewer tooling and VS Code packaging
+node_modules/
+test-results/
+/vscode/media/
+/vscode/LICENSE
+*.vsix
+
 # PyPI configuration file
 .pypirc
 

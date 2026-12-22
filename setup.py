@@ -141,6 +141,7 @@ setup(
     name="data-cube",
     version="0.1.1",
     packages=["data_cube", "data_cube.cube_py"],
+    package_data={"data_cube": ["_viewer_assets/*.css", "_viewer_assets/*.js"]},
     distclass=NoConfigDistribution,
     cmdclass={"build_ext": BuildExt},
 )
