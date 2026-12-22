@@ -1205,6 +1205,13 @@ jobs:
           REQUIREMENTS
       - name: Build the extension
         run: python setup.py build_ext --inplace
+      - name: Generate the pictures of the viewer
+        run: |
+          npm ci --prefix unittests/browser
+          npm ci --prefix vscode
+          npm exec --prefix unittests/browser -- playwright install --with-deps --only-shell chromium
+          npm run compile --prefix vscode
+          node unittests/browser/screenshots.cjs
       - name: Build documentation
         env:
           PYTHONPATH: ${{ github.workspace }}

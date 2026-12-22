@@ -301,6 +301,19 @@ test("VS Code webview computes the reductions with the C++ addon", async ({ page
     }
 });
 
+test("The TypeScript example application mounts the viewer and reduces with the C++ addon", async ({ page }) => {
+    const { start } = require("../../examples/viewer_app/dist/server.js");
+    const server = await start(demo);
+    try {
+        await page.goto(`http://127.0.0.1:${server.address().port}`);
+        await expect(page.locator("tbody td").first()).toHaveText("2");
+        await page.locator('th.dimension:text-is("date")').dragTo(page.getByRole("group", { name: "Reduction" }));
+        await expect(page.locator("tbody td")).toHaveText(["48", "460", "8", "90", "20", "860", "5", "180"]);
+    } finally {
+        await new Promise(resolve => server.close(resolve));
+    }
+});
+
 test("Another application mounts several viewers and reduces with the C++ addon", async ({ page }) => {
     const { start } = require("../../examples/embed_viewer/server.cjs");
     const server = await start([demo, demo]);

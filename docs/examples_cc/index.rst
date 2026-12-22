@@ -12,3 +12,4 @@ then builds and runs every example.
     :maxdepth: 1
 
     benchmark_report
+    reduce_cube
