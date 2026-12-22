@@ -110,7 +110,8 @@ Use `--repeat` and `--number` to adjust the samples and calls per sample.
 - `data_cube/*.py`: Python API (pandas in, pandas out), Excel export,
 - `examples`: standalone C++ examples,
 - `fuzz`: libFuzzer harnesses,
-- `third_party`: vendored C libraries used by the readers (miniz, SQLite, zstd),
+- `cmake`: CMake helpers, download of the libraries used by the readers (miniz, SQLite, zstd),
+- `third_party`: licenses of these libraries,
 - `unittests/cc`, `unittests/python`: unit tests,
 - `docs`: Sphinx documentation (Python API + C++ API with Doxygen/breathe).
 

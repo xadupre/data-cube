@@ -1,6 +1,6 @@
 /**
  * @file read_sqlite.cc
- * @brief Reader for SQLite databases, based on the vendored amalgamation.
+ * @brief Reader for SQLite databases, based on its amalgamation.
  */
 #include <stdexcept>
 #include <string>

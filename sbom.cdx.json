@@ -36,7 +36,7 @@
       "bom-ref": "miniz",
       "version": "3.1.2",
       "purl": "pkg:github/richgel999/miniz@3.1.2",
-      "description": "Vendored, zip archives and gzip pages",
+      "description": "Downloaded by CMake, zip archives and gzip pages",
       "scope": "required",
       "externalReferences": [
         {"type": "vcs", "url": "https://github.com/richgel999/miniz.git"}
@@ -49,7 +49,7 @@
       "bom-ref": "sqlite",
       "version": "3.55.0",
       "purl": "pkg:generic/sqlite@3.55.0",
-      "description": "Vendored, SQLite reader",
+      "description": "Downloaded by CMake, SQLite reader",
       "scope": "required",
       "externalReferences": [
         {"type": "website", "url": "https://www.sqlite.org"}
@@ -62,7 +62,7 @@
       "bom-ref": "zstd",
       "version": "1.6.0",
       "purl": "pkg:github/facebook/zstd@v1.6.0",
-      "description": "Vendored, zstd pages of Parquet files",
+      "description": "Downloaded by CMake, zstd pages of Parquet files",
       "scope": "required",
       "externalReferences": [
         {"type": "vcs", "url": "https://github.com/facebook/zstd.git"}

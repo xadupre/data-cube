@@ -35,9 +35,12 @@ The C++ library alone (static library, headers, CMake package
     cmake --build build/cpp --parallel
     cmake --install build/cpp
 
-The readers of Excel, SQLite and Parquet files compile vendored copies of miniz, SQLite
-and zstd. ``-DDATA_CUBE_WITH_EXCEL=OFF``, ``-DDATA_CUBE_WITH_SQLITE=OFF`` and
-``-DDATA_CUBE_WITH_PARQUET=OFF`` remove them.
+The readers of Excel, SQLite and Parquet files need miniz, SQLite and zstd. CMake
+downloads their sources, checks their hashes and compiles them.
+``-DDATA_CUBE_WITH_EXCEL=OFF``, ``-DDATA_CUBE_WITH_SQLITE=OFF`` and
+``-DDATA_CUBE_WITH_PARQUET=OFF`` remove them. Without network access,
+``-DFETCHCONTENT_SOURCE_DIR_MINIZ=<dir>``, ``-DFETCHCONTENT_SOURCE_DIR_SQLITE=<dir>`` and
+``-DFETCHCONTENT_SOURCE_DIR_ZSTD=<dir>`` use sources which are already unpacked.
 
 A first cube
 ++++++++++++

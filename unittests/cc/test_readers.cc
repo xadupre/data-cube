@@ -337,7 +337,7 @@ TEST(Readers, ExcelDisabled) {
 
 namespace {
 
-/// Creates a database with the vendored library and returns its path.
+/// Creates a database with SQLite and returns its path.
 std::string make_database(const std::u8string &name, const std::string &script) {
   const auto file = temporary_file(name);
   std::filesystem::remove(file);

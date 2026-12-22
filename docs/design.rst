@@ -23,7 +23,8 @@ The repository follows the same organisation as
         python/         Python unit tests
     examples/           standalone C++ examples
     fuzz/               libFuzzer harnesses
-    third_party/        vendored C libraries used by the readers (miniz, SQLite, zstd)
+    cmake/              download of the libraries used by the readers (miniz, SQLite, zstd)
+    third_party/        licenses of these libraries
 
 Data model
 ++++++++++

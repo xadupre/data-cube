@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### New Features
 
 - Readers for Excel (`read_excel`), SQLite (`read_sqlite`) and Parquet (`read_parquet`)
-  files, written in C++ on top of vendored miniz, SQLite and zstd, and exposed to
+  files, written in C++ on top of miniz, SQLite and zstd, and exposed to
   Python. `DataCube` loads `.xlsx`, `.parquet`, `.db` and `.sqlite` files, including
   inside zip archives. CMake options `DATA_CUBE_WITH_EXCEL`, `DATA_CUBE_WITH_SQLITE`
   and `DATA_CUBE_WITH_PARQUET` disable them.

@@ -5,7 +5,7 @@ on:
     paths:
       - "fuzz/**"
       - "data_cube/cube_core/**"
-      - "third_party/**"
+      - "cmake/**"
       - "CMakeLists.txt"
       - ".github/workflows/cq_fuzz.yml"
   push:
@@ -14,7 +14,7 @@ on:
     paths:
       - "fuzz/**"
       - "data_cube/cube_core/**"
-      - "third_party/**"
+      - "cmake/**"
       - "CMakeLists.txt"
       - ".github/workflows/cq_fuzz.yml"
   schedule:
