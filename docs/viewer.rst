@@ -121,11 +121,41 @@ requirement. Select only the measures
 you need when exporting a large cube, and share the snapshot only with people
 who may see its data.
 
-A page can delegate the reductions by defining
-``globalThis.dataCubeHost.reduce(shown, steps)`` before loading ``viewer.js``.
-``shown`` lists the indices of the shown measures and ``steps`` the
-``[dimension, operation]`` pairs in order. The returned promise resolves to
-``{groups, values}``: the source row of every group, then for every shown
-measure either ``{rows}`` (source rows, minimum and maximum only) or
-``{cells}`` (computed cells). The VS Code extension implements it in
-``vscode/host.js``.
+Embedding the viewer
+--------------------
+
+Another application can display snapshots with the same viewer and compute
+the reductions with the data-cube C++ core. ``viewer.js`` defines
+``DataCubeViewer.mount(element, snapshot, {host})``: it renders a snapshot
+(an object or its JSON text) into ``element`` and returns a handle whose
+``destroy()`` empties it. A page can mount several viewers; mounting into
+the same element again replaces the previous viewer. Without ``host``,
+the page computes the reductions itself. Otherwise
+``host.reduce(shown, steps)`` computes them: ``shown`` lists the indices of
+the shown measures and ``steps`` the ``[dimension, operation]`` pairs in
+order. The returned promise resolves to ``{groups, values}``: the source row
+of every group, then for every shown measure either ``{rows}`` (source rows,
+minimum and maximum only) or ``{cells}`` (computed cells).
+
+Nothing needs to be compiled. Every GitHub release has a
+``data-cube-viewer-<platform>`` archive (Linux, Windows, macOS universal) with
+``viewer.js``, ``viewer.css`` and ``native.js`` (CommonJS) plus the compiled Node-API
+addon. ``require("<directory>/native.js").createCube(snapshot)`` returns
+an object whose ``reduce(shown, steps)`` implements the contract above with
+the data-cube C++ core, for any Node.js version supporting Node-API 8. The
+example ``examples/embed_viewer`` serves a page that mounts one viewer per
+snapshot and forwards the reductions to the addon over HTTP:
+
+.. code-block:: bash
+
+    DATA_CUBE_VIEWER=path/to/data-cube-viewer \
+        node examples/embed_viewer/server.cjs my.cube.json
+
+In a checkout, ``npm ci && npm run compile && npm run bundle`` in ``vscode/``
+builds the same directory in ``vscode/build/data-cube-viewer``, the default
+location used by the example.
+
+Pages exported by data-cube still mount themselves: they contain
+``<main id="viewer">`` and ``<script type="application/json" id="snapshot">``,
+and the viewer uses ``globalThis.dataCubeHost`` as the host when it is defined,
+as the VS Code extension does in ``vscode/host.js``.

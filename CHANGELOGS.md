@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### New Features
 
+- The cube viewer exposes `DataCubeViewer.mount(element, snapshot, {host})` so
+  that other applications can embed several viewers in a page and compute the
+  reductions with the C++ addon. GitHub releases ship it prebuilt in
+  `data-cube-viewer-<platform>` archives; see `examples/embed_viewer`.
 - `ColumnType` now uses ONNX `TensorProto::DataType` identifiers for all
   standard numeric types, with onnx-light-compatible `TIMESTAMP` and `DURATION`
   extensions. Numeric columns support integer, floating-point, boolean and

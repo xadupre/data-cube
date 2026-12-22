@@ -1,8 +1,10 @@
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
-const { join } = require("node:path");
+const { join, resolve } = require("node:path");
 const test = require("node:test");
-const { createCube } = require("../dist/native.js");
+// DATA_CUBE_VIEWER tests the directory archived in the releases (see scripts/bundle.cjs).
+const native = process.env.DATA_CUBE_VIEWER ? join(resolve(process.env.DATA_CUBE_VIEWER), "native.js") : "../dist/native.js";
+const { createCube } = require(native);
 
 const demo = JSON.parse(readFileSync(join(__dirname, "..", "..", "docs", "viewer-demo.cube.json"), "utf8"));
 const cells = (snapshot, result, k) => {

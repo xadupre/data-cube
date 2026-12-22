@@ -75,6 +75,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           npm test --prefix vscode
+          npm run bundle --prefix vscode
           npm test --prefix unittests/browser
 
   cpp_install:
@@ -111,6 +112,7 @@ jobs:
           cmake --build build/consumer --config Release
           ctest --test-dir build/consumer -C Release --verbose
           for example in examples/*/; do
+            [ -f "$example/CMakeLists.txt" ] || continue
             name=$(basename "$example")
             cmake -S "$example" -B "build/examples/$name" -DCMAKE_PREFIX_PATH="$prefix"
             cmake --build "build/examples/$name" --config Release

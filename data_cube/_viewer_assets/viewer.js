@@ -1,13 +1,10 @@
 (() => {
     "use strict";
 
-    const root = document.getElementById("viewer");
     const reducers = ["min", "max", "mean", "median"];
     const pageSizes = [50, 30];
     const collator = new Intl.Collator(undefined, { numeric: true });
     const key = JSON.stringify;
-    // Set by the VS Code extension, it computes the reductions in C++.
-    const host = globalThis.dataCubeHost;
 
     function element(tag, parent, text) {
         const node = document.createElement(tag);
@@ -150,7 +147,7 @@
         };
     }
 
-    function mount({ dimensions, measures, rows }) {
+    function build(root, { dimensions, measures, rows }, host, signal) {
         const width = dimensions.length;
         const axes = [dimensions.map((_, i) => i).slice(1), width ? [0] : [], []];
         const lists = { shown: measures.map((_, i) => i), hidden: [] };
@@ -177,7 +174,7 @@
                 error => error,
             ).then(value => {
                 results.set(id, value);
-                if (wanted === id) render();
+                if (wanted === id && !signal.aborted) render();
             });
             return null;
         }
@@ -342,8 +339,8 @@
                 });
             }
             menu.hidden = false;
-            menu.style.left = `${x + window.scrollX + 4}px`;
-            menu.style.top = `${y + window.scrollY + 4}px`;
+            menu.style.left = `${x + 4}px`;
+            menu.style.top = `${y + 4}px`;
             menu.querySelector('[aria-checked="true"]')?.focus();
         }
 
@@ -358,7 +355,7 @@
         });
         document.addEventListener("mousedown", event => {
             if (!menu.contains(event.target)) closeMenu();
-        });
+        }, { signal });
 
         dimensionTarget(reductionZone.box, 2);
         measureTarget(valuesZone.box, "shown");
@@ -525,7 +522,7 @@
             ranges[ranges.length - 1] = bounds(anchor, rect);
             paint();
         });
-        document.addEventListener("mouseup", () => { extending = false; });
+        document.addEventListener("mouseup", () => { extending = false; }, { signal });
         grid.addEventListener("keydown", event => {
             if (event.target !== grid) return;
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
@@ -540,14 +537,14 @@
             }
         });
         document.addEventListener("copy", event => {
-            if (!ranges.length) return;
+            if (!ranges.length || !root.contains(document.activeElement)) return;
             const rowsUsed = [...Array(size[0]).keys()].filter(r => ranges.some(x => x.r0 <= r && r <= x.r1));
             const colsUsed = [...Array(size[1]).keys()].filter(c => ranges.some(x => x.c0 <= c && c <= x.c1));
             const tsv = rowsUsed.map(r => colsUsed.map(c => (selected(r, c) ? texts[r][c] : "")).join("\t"))
                 .join("\n");
             event.clipboardData.setData("text/plain", tsv);
             event.preventDefault();
-        });
+        }, { signal });
 
         function render() {
             const [rowDims, colDims] = axes;
@@ -660,10 +657,41 @@
         render();
     }
 
-    try {
-        mount(validate(JSON.parse(document.getElementById("snapshot").textContent)));
-    } catch (error) {
+    /**
+     * Renders *snapshot* (an object or its JSON text) into *root* and returns a handle whose
+     * destroy() empties *root* and removes the listeners. *host*, when given, computes the
+     * reductions: host.reduce(shown, steps) returns a promise of {groups, values}.
+     */
+    const mounted = new WeakMap();
+
+    function mount(root, snapshot, { host } = {}) {
+        mounted.get(root)?.abort();
+        const controller = new AbortController();
+        mounted.set(root, controller);
         root.replaceChildren();
-        element("p", root, `Cannot display the cube: ${error.message}`).setAttribute("role", "alert");
+        try {
+            const value = typeof snapshot === "string" ? JSON.parse(snapshot) : snapshot;
+            build(root, validate(value), host, controller.signal);
+        } catch (error) {
+            root.replaceChildren();
+            element("p", root, `Cannot display the cube: ${error.message}`).setAttribute("role", "alert");
+        }
+        return {
+            destroy() {
+                if (mounted.get(root) !== controller) return;
+                controller.abort();
+                mounted.delete(root);
+                root.replaceChildren();
+            },
+        };
     }
+
+    globalThis.DataCubeViewer = { mount };
+    if (typeof module === "object" && module.exports) module.exports = { mount };
+
+    // Pages exported by data-cube contain the snapshot and the element to render it in.
+    // The VS Code extension sets dataCubeHost to compute the reductions in C++.
+    const root = typeof document === "undefined" ? null : document.getElementById("viewer");
+    const source = root && document.getElementById("snapshot");
+    if (source) mount(root, source.textContent, { host: globalThis.dataCubeHost });
 })();

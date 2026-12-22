@@ -300,3 +300,43 @@ test("VS Code webview computes the reductions with the C++ addon", async ({ page
         await new Promise(resolve => server.close(resolve));
     }
 });
+
+test("Another application mounts several viewers and reduces with the C++ addon", async ({ page }) => {
+    const { start } = require("../../examples/embed_viewer/server.cjs");
+    const server = await start([demo, demo]);
+    try {
+        await page.goto(`http://127.0.0.1:${server.address().port}`);
+        const [first, second] = [0, 1].map(i => page.locator("section").nth(i));
+        await expect(second.locator("tbody td").first()).toHaveText("2");
+        await first.locator('th.dimension:text-is("date")').dragTo(first.getByRole("group", { name: "Reduction" }));
+        await expect(first.locator("tbody td")).toHaveText(["48", "460", "8", "90", "20", "860", "5", "180"]);
+        await expect(second.getByRole("group", { name: "Reduction" }).locator(".chip")).toHaveCount(0);
+        await expect(second.locator("tbody tr").first().locator("td").first()).toHaveText("2");
+
+        await second.locator("tbody td").first().click();
+        await first.locator("tbody td").first().click();
+        const copied = await page.evaluate(() => {
+            const data = new DataTransfer();
+            document.dispatchEvent(new ClipboardEvent("copy", { clipboardData: data }));
+            return data.getData("text/plain");
+        });
+        expect(copied).toBe("48");
+        // Remounting replaces the previous viewer: its selection is gone and its handle no longer acts.
+        const remounted = await page.evaluate(async () => {
+            const root = document.querySelector("section div");
+            const snapshot = await (await fetch("/cubes/0")).text();
+            const old = DataCubeViewer.mount(root, snapshot);
+            const current = DataCubeViewer.mount(root, snapshot);
+            root.querySelector(".grid").focus();
+            const data = new DataTransfer();
+            document.dispatchEvent(new ClipboardEvent("copy", { clipboardData: data }));
+            old.destroy();
+            const kept = root.childElementCount > 0;
+            current.destroy();
+            return [data.getData("text/plain"), kept, root.childElementCount];
+        });
+        expect(remounted).toEqual(["", true, 0]);
+    } finally {
+        await new Promise(resolve => server.close(resolve));
+    }
+});

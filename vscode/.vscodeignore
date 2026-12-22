@@ -8,3 +8,4 @@ CMakeLists.txt
 tsconfig.json
 host.js
 prepare.cjs
+dist/**/*.d.ts
