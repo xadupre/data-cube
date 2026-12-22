@@ -641,11 +641,12 @@ void decompress_snappy(Cursor in, Bytes *out) {
       fail("a snappy page is corrupted.");
     // The source may overlap the destination: it is a repetition.
     uint8_t *target = out->data() + pos;
+    const uint8_t *source = target - offset;
     if (offset >= length)
-      std::memcpy(target, target - offset, length);
+      std::memcpy(target, source, length);
     else
       for (size_t i = 0; i < length; ++i)
-        target[i] = target[i - offset];
+        target[i] = source[i];
     pos += length;
   }
   if (pos != out->size())
