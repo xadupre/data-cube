@@ -20,9 +20,21 @@ Table
 .. doxygenclass:: data_cube::Table
     :members:
 
-.. doxygenfunction:: data_cube::read_csv
+.. doxygenstruct:: data_cube::CsvOptions
+    :members:
 
-.. doxygenfunction:: data_cube::read_csv_string
+.. doxygenfunction:: data_cube::read_csv(const std::string&, char)
+
+.. doxygenfunction:: data_cube::read_csv(const std::string&, const CsvOptions&)
+
+.. doxygenfunction:: data_cube::read_csv_string(const std::string&, char)
+
+.. doxygenfunction:: data_cube::read_csv_string(const std::string&, const CsvOptions&)
+
+Files
++++++
+
+.. doxygenfile:: readers.h
 
 Frame
 +++++

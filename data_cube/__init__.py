@@ -17,6 +17,14 @@ from .cube_py._cubepy import (
     mann_kendall,
     read_csv,
     read_csv_string,
+    read_excel,
+    read_excel_bytes,
+    read_parquet,
+    read_parquet_bytes,
+    read_sqlite,
+    read_sqlite_bytes,
+    read_table,
+    read_table_bytes,
 )
 from ._convert import (
     column_to_numpy,

@@ -388,6 +388,64 @@ bool parse_timestamp(std::string_view text, int64_t *ns) {
   return true;
 }
 
+bool parse_duration(std::string_view text, int64_t *ns) {
+  std::string_view s = trim(text);
+  if (parse_int64(s.ends_with("ns") ? s.substr(0, s.size() - 2) : s, ns))
+    return true;
+  size_t pos = 0;
+  // Bounds keep every intermediate value far from an overflow.
+  int64_t days = 0, hour = 0, minute = 0, second = 0, frac = 0;
+  int64_t day_sign = 1, sign = 1;
+  if (const size_t day = s.find(" day"); day != std::string_view::npos) {
+    if (s.front() == '-') {
+      day_sign = -1;
+      ++pos;
+    }
+    if (!read_number(s, &pos, 1, 7, &days) || pos != day)
+      return false;
+    pos += 4;
+    if (pos < s.size() && s[pos] == 's')
+      ++pos;
+    if (pos < s.size() && s[pos] == ',')
+      ++pos;
+    if (pos < s.size() && s[pos++] != ' ')
+      return false;
+  }
+  if (pos < s.size()) {
+    if (s[pos] == '-' || s[pos] == '+')
+      sign = s[pos++] == '-' ? -1 : 1;
+    if (!read_number(s, &pos, 1, 7, &hour) || pos >= s.size() || s[pos++] != ':' ||
+        !read_number(s, &pos, 2, 2, &minute))
+      return false;
+    if (pos < s.size() && s[pos] == ':') {
+      ++pos;
+      if (!read_number(s, &pos, 2, 2, &second))
+        return false;
+      if (pos < s.size() && s[pos] == '.') {
+        const size_t start = ++pos;
+        int64_t scale = kNsPerSecond;
+        for (; pos < s.size() && s[pos] >= '0' && s[pos] <= '9'; ++pos) {
+          scale /= 10;
+          frac += scale * (s[pos] - '0');
+        }
+        if (pos == start)
+          return false;
+      }
+    }
+  } else if (pos == 0) {
+    return false;
+  }
+  if (pos != s.size() || minute > 59 || second > 59)
+    return false;
+  const int64_t seconds =
+      day_sign * days * kSecondsPerDay + sign * (hour * 3600 + minute * 60 + second);
+  constexpr int64_t limit = std::numeric_limits<int64_t>::max() / kNsPerSecond;
+  if (seconds >= limit || seconds <= -limit)
+    return false;
+  *ns = seconds * kNsPerSecond + sign * frac;
+  return true;
+}
+
 std::string format_timestamp(int64_t ns) {
   int64_t seconds = ns / kNsPerSecond;
   int64_t frac = ns % kNsPerSecond;

@@ -119,6 +119,21 @@ private:
   std::unordered_map<std::string, size_t> positions_;
 };
 
+/// Options of the CSV reader.
+struct CsvOptions {
+  /// Field separator.
+  char separator = ',';
+  /// Quote character, doubled inside a quoted field; ``'\0'`` disables quoting.
+  char quote = '"';
+  /// Encoding of the file: ``utf-8``, ``latin-1``, ``cp1252``, ``utf-16`` (with a
+  /// byte order mark), ``utf-16-le`` or ``utf-16-be``.
+  std::string encoding = "utf-8";
+  /// Types of some columns, the type of the others is inferred.
+  std::map<std::string, ColumnType> column_types;
+  /// Columns to parse as timestamps.
+  std::vector<std::string> date_columns;
+};
+
 /**
  * Parses a CSV content. The first line is the header.
  * Every column is converted into int64 if all values are integers, into float64
@@ -131,7 +146,17 @@ private:
  */
 Table read_csv_string(const std::string &content, char separator = ',');
 
+/**
+ * Parses a CSV content with options.
+ * Text which cannot be decoded or converted into the requested type raises
+ * std::invalid_argument, so does an option about an unknown column.
+ */
+Table read_csv_string(const std::string &content, const CsvOptions &options);
+
 /// Reads a CSV file, see read_csv_string.
 Table read_csv(const std::string &filename, char separator = ',');
+
+/// Reads a CSV file with options, see read_csv_string.
+Table read_csv(const std::string &filename, const CsvOptions &options);
 
 } // namespace data_cube

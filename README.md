@@ -40,6 +40,9 @@ view = cube.view(CubeViewDef(key_index=["model_name"], values=["time_latency"]))
 cube.to_excel("report.xlsx", views={"latency": CubeViewDef(["model_name"], ["time_latency"])})
 ```
 
+`DataCube` also loads `.csv`, `.xlsx`, `.parquet`, `.db` and `.sqlite` files, or zip archives
+of them, with readers written in C++: `DataCube("logs/*.parquet", ...)`.
+
 ## Build
 
 ```bash
@@ -101,11 +104,13 @@ Use `--repeat` and `--number` to adjust the samples and calls per sample.
 
 ## Organisation
 
-- `data_cube/cube_core`: C++ library (columns, tables, CSV reader, frames, `DataCube`),
+- `data_cube/cube_core`: C++ library (columns, tables, CSV, Excel, SQLite
+  and Parquet readers, frames, `DataCube`),
 - `data_cube/cube_py`: nanobind extension `_cubepy`,
 - `data_cube/*.py`: Python API (pandas in, pandas out), Excel export,
 - `examples`: standalone C++ examples,
 - `fuzz`: libFuzzer harnesses,
+- `third_party`: vendored C libraries used by the readers (miniz, SQLite, zstd),
 - `unittests/cc`, `unittests/python`: unit tests,
 - `docs`: Sphinx documentation (Python API + C++ API with Doxygen/breathe).
 

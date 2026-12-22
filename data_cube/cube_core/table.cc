@@ -6,12 +6,12 @@
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <limits>
-#include <sstream>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
+
+#include "cube_core/detail/reader_helpers.h"
 
 namespace data_cube {
 
@@ -399,6 +399,7 @@ bool is_na_marker(const std::string &s) {
 }
 
 std::vector<std::vector<std::string>> parse_csv_rows(const std::string &content, char separator,
+                                                     char quote,
                                                      std::vector<std::vector<uint8_t>> *quoted) {
   std::vector<std::vector<std::string>> rows;
   std::vector<std::string> row;
@@ -426,9 +427,9 @@ std::vector<std::vector<std::string>> parse_csv_rows(const std::string &content,
   for (size_t i = 0; i < content.size(); ++i) {
     const char ch = content[i];
     if (in_quotes) {
-      if (ch == '"') {
-        if (i + 1 < content.size() && content[i + 1] == '"') {
-          field.push_back('"');
+      if (ch == quote) {
+        if (i + 1 < content.size() && content[i + 1] == quote) {
+          field.push_back(quote);
           ++i;
         } else {
           in_quotes = false;
@@ -438,7 +439,7 @@ std::vector<std::vector<std::string>> parse_csv_rows(const std::string &content,
       }
       continue;
     }
-    if (ch == '"') {
+    if (quote != '\0' && ch == quote) {
       in_quotes = true;
       was_quoted = true;
       row_has_content = true;
@@ -463,18 +464,110 @@ std::vector<std::vector<std::string>> parse_csv_rows(const std::string &content,
   return rows;
 }
 
+std::string decode_utf16(std::string_view content, bool big_endian) {
+  if (content.size() % 2 != 0)
+    throw std::invalid_argument("The CSV content is not valid utf-16.");
+  std::string res;
+  res.reserve(content.size() / 2);
+  const auto unit = [&](size_t i) {
+    const auto a = static_cast<unsigned char>(content[i]);
+    const auto b = static_cast<unsigned char>(content[i + 1]);
+    return static_cast<uint32_t>(big_endian ? (a << 8) | b : (b << 8) | a);
+  };
+  for (size_t i = 0; i < content.size(); i += 2) {
+    uint32_t code = unit(i);
+    if (code >= 0xD800 && code <= 0xDFFF) {
+      const uint32_t low = i + 2 < content.size() ? unit(i + 2) : 0;
+      if (code >= 0xDC00 || low < 0xDC00 || low > 0xDFFF)
+        throw std::invalid_argument("The CSV content is not valid utf-16.");
+      code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+      i += 2;
+    }
+    detail::append_utf8(&res, code);
+  }
+  return res;
+}
+
+std::string decode_text(std::string_view content, const std::string &encoding) {
+  std::string name;
+  for (char c : encoding) {
+    if (c != '-' && c != '_' && c != ' ')
+      name.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c);
+  }
+  if (name == "utf8" || name == "utf8sig") {
+    if (content.starts_with("\xEF\xBB\xBF"))
+      content.remove_prefix(3);
+    return std::string(content);
+  }
+  if (name == "utf16" || name == "utf16le" || name == "utf16be") {
+    const bool little = content.starts_with("\xFF\xFE"), big = content.starts_with("\xFE\xFF");
+    if (name == "utf16" && !little && !big)
+      throw std::invalid_argument("Encoding utf-16 requires a byte order mark, "
+                                  "use utf-16-le or utf-16-be.");
+    if ((little && name != "utf16be") || (big && name != "utf16le"))
+      content.remove_prefix(2);
+    return decode_utf16(content, name == "utf16be" || (name == "utf16" && big));
+  }
+  const bool cp1252 = name == "cp1252" || name == "windows1252";
+  if (!cp1252 && name != "latin1" && name != "iso88591")
+    throw std::invalid_argument("Unknown encoding '" + encoding +
+                                "', expected utf-8, latin-1, cp1252, utf-16, utf-16-le "
+                                "or utf-16-be.");
+  // Code points of cp1252 for bytes 0x80 to 0x9F, zero if undefined.
+  static constexpr uint16_t high[32] = {
+      0x20AC, 0,      0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+      0x2039, 0x0152, 0,      0x017D, 0,      0,      0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
+      0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0,      0x017E, 0x0178};
+  std::string res;
+  res.reserve(content.size());
+  for (char c : content) {
+    uint32_t code = static_cast<unsigned char>(c);
+    if (cp1252 && code >= 0x80 && code < 0xA0) {
+      code = high[code - 0x80];
+      if (code == 0)
+        throw std::invalid_argument("The CSV content is not valid cp1252.");
+    }
+    detail::append_utf8(&res, code);
+  }
+  return res;
+}
+
+ColumnBlock convert_csv_column(const std::string &name, ColumnType type,
+                               std::vector<std::string> fields, std::vector<uint8_t> valid) {
+  const auto column = ColumnBlock::from_strings(std::move(fields), std::move(valid));
+  try {
+    return column.cast(type);
+  } catch (const std::logic_error &e) {
+    throw std::invalid_argument("Column '" + name + "': " + e.what());
+  }
+}
+
 } // namespace
 
 Table read_csv_string(const std::string &content, char separator) {
+  CsvOptions options;
+  options.separator = separator;
+  return read_csv_string(content, options);
+}
+
+Table read_csv_string(const std::string &content, const CsvOptions &options) {
+  auto types = options.column_types;
+  for (const auto &name : options.date_columns) {
+    const auto [it, inserted] = types.emplace(name, ColumnType::DateTime);
+    if (!inserted && it->second != ColumnType::DateTime)
+      throw std::invalid_argument("Column '" + name + "' is a date column with type " +
+                                  column_type_name(it->second) + ".");
+  }
   std::vector<std::vector<uint8_t>> quoted;
-  std::string text = content;
-  if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
-      static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF)
-    text = text.substr(3);
-  auto rows = parse_csv_rows(text, separator, &quoted);
+  auto rows = parse_csv_rows(decode_text(content, options.encoding), options.separator,
+                             options.quote, &quoted);
   Table table;
-  if (rows.empty())
+  if (rows.empty()) {
+    if (!types.empty())
+      throw std::invalid_argument("Unable to find column '" + types.begin()->first +
+                                  "' in an empty CSV content.");
     return table;
+  }
   const auto header = rows[0];
   const size_t n_cols = header.size();
   const size_t n_rows = rows.size() - 1;
@@ -484,22 +577,14 @@ Table read_csv_string(const std::string &content, char separator) {
                                   std::to_string(rows[r].size()) + " fields, expected " +
                                   std::to_string(n_cols) + ".");
   }
-  std::unordered_set<std::string> seen;
+  detail::ColumnNames names;
   for (size_t c = 0; c < n_cols; ++c) {
-    std::string name = header[c];
-    if (name.empty())
-      name = "Unnamed: " + std::to_string(c);
-    if (!seen.insert(name).second) {
-      // pandas renames duplicated columns.
-      int k = 1;
-      while (seen.count(name + "." + std::to_string(k)))
-        ++k;
-      name += "." + std::to_string(k);
-      seen.insert(name);
-    }
+    const std::string name = names.add(header[c], c);
+    const auto type = types.find(name);
+    const bool typed = type != types.end();
     std::vector<std::string> fields(n_rows);
     std::vector<uint8_t> valid(n_rows, 0);
-    bool all_int = true, all_double = true;
+    bool all_int = !typed, all_double = !typed;
     for (size_t r = 0; r < n_rows; ++r) {
       const auto &row = rows[r + 1];
       if (c >= row.size())
@@ -517,7 +602,10 @@ Table read_csv_string(const std::string &content, char separator) {
         all_double = false;
     }
     ColumnBlock col;
-    if (all_int) {
+    if (typed) {
+      col = convert_csv_column(name, type->second, std::move(fields), std::move(valid));
+      types.erase(type);
+    } else if (all_int) {
       std::vector<int64_t> values(n_rows, 0);
       for (size_t r = 0; r < n_rows; ++r) {
         if (valid[r])
@@ -539,16 +627,17 @@ Table read_csv_string(const std::string &content, char separator) {
     }
     table.add_column(name, std::move(col));
   }
+  if (!types.empty())
+    throw std::invalid_argument("Unable to find column '" + types.begin()->first + "'.");
   return table;
 }
 
 Table read_csv(const std::string &filename, char separator) {
-  std::ifstream f(filename, std::ios::binary);
-  if (!f)
-    throw std::invalid_argument("Unable to open file '" + filename + "'.");
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return read_csv_string(ss.str(), separator);
+  return read_csv_string(detail::read_file(filename), separator);
+}
+
+Table read_csv(const std::string &filename, const CsvOptions &options) {
+  return read_csv_string(detail::read_file(filename), options);
 }
 
 } // namespace data_cube

@@ -9,8 +9,15 @@ import zipfile
 from typing import Callable, Iterator, List, Optional, Tuple, Union, cast
 import numpy as np
 import pandas
-from ._convert import dataframe_to_table, to_column
-from .cube_py._cubepy import Table, read_csv, read_csv_string
+from ._convert import dataframe_to_table, table_to_dataframe, to_column
+from .cube_py._cubepy import Table, read_table, read_table_bytes
+
+#: Extensions of the files read by the C++ library besides csv.
+_TYPED_EXTENSIONS = (".xlsx", ".xlsm", ".parquet", ".db", ".sqlite", ".sqlite3")
+
+
+def _extension(filename: str) -> str:
+    return os.path.splitext(filename)[-1].lower()
 
 
 def filter_data(
@@ -84,9 +91,9 @@ def enumerate_csv_files(
 ) -> Iterator[Union[pandas.DataFrame, str, Tuple[str, str, str, str]]]:
     """
     Enumerates files considered for the aggregation.
-    Only csv files are considered.
+    Only csv, Excel (xlsx), Parquet and SQLite (db, sqlite) files are considered.
     If a zip file is given, the function digs into the zip files and
-    loops over csv candidates.
+    loops over the candidates.
 
     :param data: dataframe with the raw data or a file or list of files
     :param verbose: verbosity
@@ -96,7 +103,7 @@ def enumerate_csv_files(
 
     data can contains:
     * a dataframe
-    * a string for a filename, zip or csv
+    * a string for a filename, zip or any of the formats above
     * a list of string
     * a tuple
     """
@@ -119,11 +126,10 @@ def enumerate_csv_files(
 
         assert isinstance(filename, str), f"unexpected type {type(filename)} for filename"
         if os.path.exists(filename):
-            ext = os.path.splitext(filename)[-1]
-            if ext == ".csv":
-                # We check the first line is ok.
+            ext = _extension(filename)
+            if ext == ".csv" or ext in _TYPED_EXTENSIONS:
                 if verbose:
-                    print(f"[enumerate_csv_files] data[{itn}] is a csv file: {filename!r}]")
+                    print(f"[enumerate_csv_files] data[{itn}] is a {ext[1:]} file: {filename!r}]")
                 dt = datetime.datetime.fromtimestamp(os.stat(filename).st_mtime)
                 du = dt.strftime("%Y-%m-%d %H:%M:%S")
                 yield (os.path.split(filename)[-1], du, filename, "")
@@ -135,18 +141,23 @@ def enumerate_csv_files(
                 zf = zipfile.ZipFile(filename, "r")
                 for ii, info in enumerate(zf.infolist()):
                     name = info.filename
+                    ext = _extension(name)
                     if filtering is None:
-                        ext = os.path.splitext(name)[-1]
-                        if ext != ".csv":
+                        if ext != ".csv" and ext not in _TYPED_EXTENSIONS:
                             continue
                     elif not filtering(name):
                         continue
                     if verbose:
-                        print(f"[enumerate_csv_files] data[{itn}][{ii}] is a csv file: {name!r}]")
-                    with zf.open(name) as zzf:
-                        first_line = zzf.readline()
-                    if b"," not in first_line:
-                        continue
+                        print(
+                            f"[enumerate_csv_files] data[{itn}][{ii}] is a "
+                            f"{ext[1:]} file: {name!r}]"
+                        )
+                    if ext not in _TYPED_EXTENSIONS:
+                        # We check the first line is ok.
+                        with zf.open(name) as zzf:
+                            first_line = zzf.readline()
+                        if b"," not in first_line:
+                            continue
                     yield (
                         os.path.split(name)[-1],
                         "%04d-%02d-%02d %02d:%02d:%02d" % info.date_time,
@@ -181,6 +192,9 @@ def open_dataframe(
     """
     if isinstance(data, pandas.DataFrame):
         return data
+    name = data[2] if isinstance(data, tuple) else data
+    if isinstance(name, str) and _extension(name) in _TYPED_EXTENSIONS:
+        return table_to_dataframe(open_table(data))
     if isinstance(data, str):
         df = pandas.read_csv(data, low_memory=False)
         return pandas.concat([df, pandas.DataFrame({"RAWFILENAME": [data] * len(df)})], axis=1)
@@ -243,7 +257,9 @@ def align_dataframe_with(
 def open_table(data: Union[str, Tuple[str, str, str, str], pandas.DataFrame, Table]) -> Table:
     """
     Opens a filename defined by function :func:`enumerate_csv_files`
-    with the C++ CSV parser and adds a column ``RAWFILENAME``.
+    with the C++ readers and adds a column ``RAWFILENAME``. The extension selects
+    the reader: ``.xlsx``, ``.parquet``, ``.db``, ``.sqlite``, csv for the others.
+    The first sheet of a workbook is read, a SQLite database must have a single table.
 
     :param data: a dataframe, a table, a filename, a tuple indicating the file is coming
         from a zip file
@@ -254,15 +270,15 @@ def open_table(data: Union[str, Tuple[str, str, str, str], pandas.DataFrame, Tab
     if isinstance(data, pandas.DataFrame):
         return dataframe_to_table(data)
     if isinstance(data, str):
-        table = read_csv(data)
+        table = read_table(data)
         rawfilename = data
     elif isinstance(data, tuple):
         if not data[-1]:
-            table = read_csv(data[2])
+            table = read_table(data[2])
             rawfilename = data[2]
         else:
             with zipfile.ZipFile(data[-1]) as zf, zf.open(data[2]) as f:
-                table = read_csv_string(f.read().decode("utf-8"))
+                table = read_table_bytes(f.read(), data[2])
             rawfilename = f"{data[-1]}/{data[2]}"
     else:
         raise ValueError(f"Unexpected value for data: {data!r}")

@@ -223,7 +223,7 @@ class DataCube:
 
     :param data: the raw data, a :class:`pandas.DataFrame`, a list of dictionaries,
         a list of dataframes, a filename, a list of filenames or patterns
-        (csv or zip files)
+        (csv, xlsx, parquet, db, sqlite or zip files)
     :param time: the time column
     :param keys: the keys, can include regular expressions
     :param values: the values, can include regular expressions
