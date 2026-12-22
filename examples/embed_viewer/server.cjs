@@ -1,20 +1,23 @@
 // Embeds the cube viewer in another application: a Node server computes the reductions
-// with the C++ addon built in vscode/ and a page mounts one viewer per snapshot.
+// with the C++ addon and a page mounts one viewer per snapshot. Nothing is compiled: the
+// viewer and the addon come from the data-cube-viewer-<platform> archive of a GitHub release.
 //
-//   npm ci --prefix vscode && npm run compile --prefix vscode
-//   node examples/embed_viewer/server.cjs [snapshot.cube.json ...]
+//   DATA_CUBE_VIEWER=path/to/data-cube-viewer node server.cjs [snapshot.cube.json ...]
+//
+// Inside the repository, `npm run compile && npm run bundle` in vscode/ builds the same
+// directory in vscode/build/data-cube-viewer, the default location.
 const { readFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { basename, join, resolve } = require("node:path");
-const { createCube } = require("../../vscode/dist/native.js");
 
 const repo = resolve(__dirname, "../..");
-const assets = join(repo, "data_cube", "_viewer_assets");
+const viewer = resolve(process.env.DATA_CUBE_VIEWER ?? join(repo, "vscode", "build", "data-cube-viewer"));
+const { createCube } = require(join(viewer, "native.js"));
 const files = {
     "/": [join(__dirname, "index.html"), "text/html"],
     "/page.js": [join(__dirname, "page.js"), "text/javascript"],
-    "/viewer.js": [join(assets, "viewer.js"), "text/javascript"],
-    "/viewer.css": [join(assets, "viewer.css"), "text/css"],
+    "/viewer.js": [join(viewer, "viewer.js"), "text/javascript"],
+    "/viewer.css": [join(viewer, "viewer.css"), "text/css"],
 };
 
 function send(response, status, body, type = "application/json") {

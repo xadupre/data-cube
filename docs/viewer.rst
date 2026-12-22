@@ -136,15 +136,23 @@ order. The returned promise resolves to ``{groups, values}``: the source row
 of every group, then for every shown measure either ``{rows}`` (source rows,
 minimum and maximum only) or ``{cells}`` (computed cells).
 
-The Node-API addon built in ``vscode/`` (``npm ci && npm run compile``)
-implements this contract: ``createCube(snapshot).reduce(shown, steps)`` from
-``vscode/dist/native.js``. The example ``examples/embed_viewer`` serves a page
-that mounts one viewer per snapshot and forwards the reductions to the addon
-over HTTP:
+Nothing needs to be compiled. Every GitHub release has a
+``data-cube-viewer-<platform>`` archive (Linux, Windows, macOS universal) with
+``viewer.js``, ``viewer.css`` and ``native.js`` plus the compiled Node-API
+addon. ``require("<directory>/native.js").createCube(snapshot)`` returns
+an object whose ``reduce(shown, steps)`` implements the contract above with
+the data-cube C++ core, for any Node.js version supporting Node-API 8. The
+example ``examples/embed_viewer`` serves a page that mounts one viewer per
+snapshot and forwards the reductions to the addon over HTTP:
 
 .. code-block:: bash
 
-    node examples/embed_viewer/server.cjs docs/viewer-demo.cube.json
+    DATA_CUBE_VIEWER=path/to/data-cube-viewer \
+        node examples/embed_viewer/server.cjs my.cube.json
+
+In a checkout, ``npm ci && npm run compile && npm run bundle`` in ``vscode/``
+builds the same directory in ``vscode/build/data-cube-viewer``, the default
+location used by the example.
 
 Pages exported by data-cube still mount themselves: they contain
 ``<main id="viewer">`` and ``<script type="application/json" id="snapshot">``,

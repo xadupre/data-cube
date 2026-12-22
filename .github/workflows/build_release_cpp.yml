@@ -43,6 +43,7 @@ jobs:
             runs-on: macos-latest
             # Floating-point std::to_chars requires macOS >= 13.3.
             cmake_extra: "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+            cmake_js_extra: "--CDCMAKE_OSX_DEPLOYMENT_TARGET=13.3 --CDCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
             archive_ext: tar.gz
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -64,12 +65,29 @@ jobs:
           ctest --test-dir build/cpp -C Release --verbose
           cmake --install build/cpp --config Release
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Build, test and assemble the viewer with its C++ addon
+        shell: bash
+        env:
+          CMAKE_JS_EXTRA: ${{ matrix.cmake_js_extra || '' }}
+        run: |
+          npm ci --prefix vscode
+          node vscode/prepare.cjs
+          npm run build:native --prefix vscode -- ${CMAKE_JS_EXTRA}
+          npm exec --prefix vscode -- tsc -p vscode
+          node vscode/scripts/bundle.cjs dist/data-cube-viewer
+          DATA_CUBE_VIEWER=dist/data-cube-viewer node --test vscode/test/native.test.cjs
+
       - name: Archive (Linux / macOS)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           cd "${{ github.workspace }}/dist"
           tar -czf "data-cube-cpp-${{ matrix.artifact_suffix }}.tar.gz" data-cube-cpp/
+          tar -czf "data-cube-viewer-${{ matrix.artifact_suffix }}.tar.gz" data-cube-viewer/
 
       - name: Archive (Windows)
         if: runner.os == 'Windows'
@@ -78,12 +96,17 @@ jobs:
           $src  = "${{ github.workspace }}\dist\data-cube-cpp"
           $dest = "${{ github.workspace }}\dist\data-cube-cpp-${{ matrix.artifact_suffix }}.zip"
           Compress-Archive -Path $src -DestinationPath $dest
+          $src  = "${{ github.workspace }}\dist\data-cube-viewer"
+          $dest = "${{ github.workspace }}\dist\data-cube-viewer-${{ matrix.artifact_suffix }}.zip"
+          Compress-Archive -Path $src -DestinationPath $dest
 
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cpp-${{ matrix.artifact_suffix }}
-          path: ${{ github.workspace }}/dist/data-cube-cpp-${{ matrix.artifact_suffix }}.${{ matrix.archive_ext }}
+          path: |
+            ${{ github.workspace }}/dist/data-cube-cpp-${{ matrix.artifact_suffix }}.${{ matrix.archive_ext }}
+            ${{ github.workspace }}/dist/data-cube-viewer-${{ matrix.artifact_suffix }}.${{ matrix.archive_ext }}
 
   publish_cpp_release:
     needs: build_cpp_artifacts

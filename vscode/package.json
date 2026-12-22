@@ -43,7 +43,8 @@
     "vscode:prepublish": "npm run compile",
     "build:native": "node scripts/build-native.cjs",
     "compile": "node prepare.cjs && npm run build:native && tsc -p .",
-    "test": "npm run compile && node --test test/*.test.cjs"
+    "test": "npm run compile && node --test test/*.test.cjs",
+    "bundle": "node scripts/bundle.cjs"
   },
   "devDependencies": {
     "@types/node": "22.20.8",
