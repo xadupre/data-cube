@@ -321,11 +321,21 @@ test("Another application mounts several viewers and reduces with the C++ addon"
             return data.getData("text/plain");
         });
         expect(copied).toBe("48");
-        expect(await page.evaluate(() => {
+        // Remounting replaces the previous viewer: its selection is gone and its handle no longer acts.
+        const remounted = await page.evaluate(async () => {
             const root = document.querySelector("section div");
-            DataCubeViewer.mount(root, "{").destroy();
-            return root.childElementCount;
-        })).toBe(0);
+            const snapshot = await (await fetch("/cubes/0")).text();
+            const old = DataCubeViewer.mount(root, snapshot);
+            const current = DataCubeViewer.mount(root, snapshot);
+            root.querySelector(".grid").focus();
+            const data = new DataTransfer();
+            document.dispatchEvent(new ClipboardEvent("copy", { clipboardData: data }));
+            old.destroy();
+            const kept = root.childElementCount > 0;
+            current.destroy();
+            return [data.getData("text/plain"), kept, root.childElementCount];
+        });
+        expect(remounted).toEqual(["", true, 0]);
     } finally {
         await new Promise(resolve => server.close(resolve));
     }

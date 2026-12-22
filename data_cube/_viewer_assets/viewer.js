@@ -662,8 +662,12 @@
      * destroy() empties *root* and removes the listeners. *host*, when given, computes the
      * reductions: host.reduce(shown, steps) returns a promise of {groups, values}.
      */
+    const mounted = new WeakMap();
+
     function mount(root, snapshot, { host } = {}) {
+        mounted.get(root)?.abort();
         const controller = new AbortController();
+        mounted.set(root, controller);
         root.replaceChildren();
         try {
             const value = typeof snapshot === "string" ? JSON.parse(snapshot) : snapshot;
@@ -674,7 +678,9 @@
         }
         return {
             destroy() {
+                if (mounted.get(root) !== controller) return;
                 controller.abort();
+                mounted.delete(root);
                 root.replaceChildren();
             },
         };

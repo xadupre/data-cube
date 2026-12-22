@@ -128,7 +128,8 @@ Another application can display snapshots with the same viewer and compute
 the reductions with the data-cube C++ core. ``viewer.js`` defines
 ``DataCubeViewer.mount(element, snapshot, {host})``: it renders a snapshot
 (an object or its JSON text) into ``element`` and returns a handle whose
-``destroy()`` empties it. A page can mount several viewers. Without ``host``,
+``destroy()`` empties it. A page can mount several viewers; mounting into
+the same element again replaces the previous viewer. Without ``host``,
 the page computes the reductions itself. Otherwise
 ``host.reduce(shown, steps)`` computes them: ``shown`` lists the indices of
 the shown measures and ``steps`` the ``[dimension, operation]`` pairs in
@@ -138,7 +139,7 @@ minimum and maximum only) or ``{cells}`` (computed cells).
 
 Nothing needs to be compiled. Every GitHub release has a
 ``data-cube-viewer-<platform>`` archive (Linux, Windows, macOS universal) with
-``viewer.js``, ``viewer.css`` and ``native.js`` plus the compiled Node-API
+``viewer.js``, ``viewer.css`` and ``native.js`` (CommonJS) plus the compiled Node-API
 addon. ``require("<directory>/native.js").createCube(snapshot)`` returns
 an object whose ``reduce(shown, steps)`` implements the contract above with
 the data-cube C++ core, for any Node.js version supporting Node-API 8. The
