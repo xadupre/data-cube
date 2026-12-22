@@ -67,6 +67,7 @@ jobs:
           python -m pip install sphinx==9.2.0
           npm ci --prefix unittests/browser
           npm ci --prefix vscode
+          npm ci --prefix examples/viewer_app
           npm exec --prefix unittests/browser -- playwright install --with-deps --only-shell chromium
 
       - name: Test the interactive viewer in Chromium
@@ -76,6 +77,7 @@ jobs:
         run: |
           npm test --prefix vscode
           npm run bundle --prefix vscode
+          npm test --prefix examples/viewer_app
           npm test --prefix unittests/browser
 
   cpp_install:
