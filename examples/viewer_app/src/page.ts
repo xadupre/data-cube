@@ -1,5 +1,10 @@
 // Mounts the viewer on the snapshot served by server.ts; the server computes the reductions.
-import type { Host, Reduction, Snapshot, Step } from "./api";
+// The page loads this file as a plain script: a top-level import would make tsc emit a
+// CommonJS module, which browsers cannot run.
+type Host = import("./api").Host;
+type Reduction = import("./api").Reduction;
+type Snapshot = import("./api").Snapshot;
+type Step = import("./api").Step;
 
 declare const DataCubeViewer: {
   mount(element: HTMLElement, snapshot: Snapshot, options: { host: Host }): { destroy(): void };

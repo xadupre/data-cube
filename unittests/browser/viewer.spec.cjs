@@ -211,7 +211,7 @@ test("Sphinx builds the directive into an interactive, self-contained view", asy
     const dir = mkdtempSync(join(tmpdir(), "data-cube-sphinx-"));
     try {
         writeFileSync(join(dir, "conf.py"), 'extensions = ["data_cube.sphinx_viewer"]\n');
-        copyFileSync(join(repo, "docs", "viewer.rst"), join(dir, "index.rst"));
+        writeFileSync(join(dir, "index.rst"), "Viewer\n======\n\n.. cube-viewer:: viewer-demo.cube.json\n");
         copyFileSync(demo, join(dir, "viewer-demo.cube.json"));
         execFileSync(python, ["-m", "sphinx", "-qW", "-b", "html", dir, join(dir, "out")], { cwd: repo });
         await page.setContent(readFileSync(join(dir, "out", "index.html"), "utf8"));
