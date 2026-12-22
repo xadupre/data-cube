@@ -1,1 +1,10 @@
+src/**
+native/**
+scripts/**
+test/**
+build/**
+node_modules/**
+CMakeLists.txt
+tsconfig.json
+host.js
 prepare.cjs

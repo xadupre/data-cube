@@ -10,24 +10,46 @@
     "url": "https://github.com/xadupre/data-cube.git",
     "directory": "vscode"
   },
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Visualization"],
-  "main": "./extension.cjs",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization"
+  ],
+  "main": "./dist/extension.js",
   "capabilities": {
-    "untrustedWorkspaces": { "supported": true },
-    "virtualWorkspaces": { "supported": true }
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": {
+      "supported": true
+    }
   },
   "contributes": {
     "customEditors": [
       {
         "viewType": "dataCube.viewer",
         "displayName": "Data Cube Viewer",
-        "selector": [{ "filenamePattern": "*.cube.json" }],
+        "selector": [
+          {
+            "filenamePattern": "*.cube.json"
+          }
+        ],
         "priority": "default"
       }
     ]
   },
   "scripts": {
-    "vscode:prepublish": "node prepare.cjs"
+    "vscode:prepublish": "npm run compile",
+    "build:native": "node scripts/build-native.cjs",
+    "compile": "node prepare.cjs && npm run build:native && tsc -p .",
+    "test": "npm run compile && node --test test/*.test.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/vscode": "1.85.0",
+    "cmake-js": "9.0.0",
+    "node-addon-api": "8.9.2",
+    "typescript": "5.9.3"
   }
 }

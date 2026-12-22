@@ -1,10 +1,41 @@
 Interactive cube viewer
 =======================
 
-Drag a dimension from **Rows** to **Columns** or the other way round. Drop it
-before another dimension to reorder the levels. The buttons offer the same
-actions without dragging. Select a measure and, optionally, one dimension to
-remove from the axes. The caption then shows the reduction above the columns.
+The viewer shows a pivot table. The highlighted cells hold the dimension
+names: each column dimension sits above its column headers and the row
+dimensions sit above the row headers. Drag a dimension name onto the other
+headers to move it between rows and columns, or onto another dimension name
+to place it before that one. With the keyboard, focus a dimension name and
+press Enter to move it to the other axis. Click a dimension name to reverse the
+order of its values. Click the arrow of a column header to sort the rows by
+that column: descending first, then ascending, then back to the dimension
+order. Missing values always come last.
+
+Select cells like in a spreadsheet: click a cell or drag across a zone, click
+a row or column header to select the whole row or column, or click the empty
+top-left corner (or press Ctrl+A) to select everything. Shift extends the
+current selection and Ctrl (or Cmd) adds another range. Ctrl+C copies the
+selected values as tab-separated text, and Escape clears the selection.
+
+Below the title, which names the values shown, three zones control the
+table. The **Reduction** zone removes dimensions from the axes. Drag a
+dimension name into it, or focus the name and press R, to combine the shown
+values over that dimension. Drag it back to the rows or columns, or press
+Enter on it, to restore it. A symbol in front of the name shows the
+reduction; right-click the name to change it:
+
+* ``∑`` sum (the default), ``⋀`` minimum, ``⋁`` maximum, ``x̄`` mean and
+  ``x̃`` median when every shown value is numeric;
+* only ``⋀`` minimum and ``⋁`` maximum otherwise, for instance when a text
+  value is shown.
+
+When several dimensions are reduced, the reductions apply from left to right.
+Missing values are ignored; a group with no value stays missing.
+
+The **Values** zone lists the shown values; with more than one, each column
+is split into one sub-column per value. Drag a value into the **Hide** zone
+(or press Enter on it) to hide it and drag it back to show it again; drag a
+value onto another one in **Values** to reorder them.
 
 .. cube-viewer:: viewer-demo.cube.json
 
@@ -18,10 +49,10 @@ From a checkout with the native data-cube extension available, run:
     ./test-dummy.sh
 
 The script writes all the examples to ``dist/viewer-demo/`` by default.
-Open ``demo.html`` directly in a browser for a quick check. To check the
-reduction results, select ``date`` as the dimension and keep ``latency``
-as the measure. For model A the expected results are ``2`` (min), ``30``
-(max), ``12`` (mean) and ``8`` (median).
+Open ``demo.html`` directly in a browser for a quick check. The rows show
+``device`` and ``model``, the columns show ``date``: model A on ``cpu`` should
+show ``2``, ``6``, ``10`` and ``30`` across the four dates. Drag ``model``
+onto ``date`` to put both dimensions on the columns.
 
 Jupyter
 -------
@@ -79,9 +110,22 @@ How it works
 ------------
 
 At export time, data-cube computes ``min``, ``max``, ``mean`` and ``median``
-in C++ for each eligible dimension and measure. In all three hosts the same
-JavaScript viewer rearranges axes and switches among those results; there is
-no JavaScript aggregation or server requirement. The snapshot contains the
-underlying values and the precomputed results. Select only the measures
+in C++ for each eligible dimension and measure and stores them in the
+snapshot with the underlying values. In all three hosts the same JavaScript
+viewer rearranges the axes. In VS Code, the extension computes the reduction
+zone with the data-cube C++ core, compiled into a Node-API addon shipped with
+the extension; in a notebook or a Sphinx page, the viewer computes it from the
+underlying values in the page. Any combination of dimensions can be reduced,
+so the precomputed results are not displayed. There is no server
+requirement. Select only the measures
 you need when exporting a large cube, and share the snapshot only with people
 who may see its data.
+
+A page can delegate the reductions by defining
+``globalThis.dataCubeHost.reduce(shown, steps)`` before loading ``viewer.js``.
+``shown`` lists the indices of the shown measures and ``steps`` the
+``[dimension, operation]`` pairs in order. The returned promise resolves to
+``{groups, values}``: the source row of every group, then for every shown
+measure either ``{rows}`` (source rows, minimum and maximum only) or
+``{cells}`` (computed cells). The VS Code extension implements it in
+``vscode/host.js``.

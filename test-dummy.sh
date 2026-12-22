@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if (($# > 1)); then
-    printf 'Usage: %s [output-directory]\n' "$0" >&2
+    printf 'Usage: [OPEN=0] %s [output-directory]\n' "$0" >&2
     exit 2
 fi
 
@@ -56,6 +56,19 @@ notebook = {
 
 print(f"Browser: {output / 'demo.html'}")
 print(f"Jupyter: {output / 'demo.ipynb'} (run the cell)")
-print(f"VS Code: {output / 'demo.cube.json'} (open with Data Cube Viewer)")
 print(f"Sphinx: build {sphinx_dir}, then open the generated index.html")
 PY
+
+output=$(cd -- "${1:-$root/dist/viewer-demo}" && pwd)
+if [[ "${OPEN:-1}" == 0 ]] || ! command -v code >/dev/null; then
+    printf 'VS Code: %s (open with Data Cube Viewer)\n' "$output/demo.cube.json"
+    exit 0
+fi
+
+# Packaging compiles the TypeScript and the C++ addon (see vscode/package.json).
+[[ -d "$root/vscode/node_modules" ]] || npm ci --prefix "$root/vscode" >/dev/null
+(cd "$root/vscode" && npx --yes @vscode/vsce@4.1.1 package --skip-license \
+    --allow-missing-repository -o "$output/data-cube-viewer.vsix" >/dev/null)
+code --install-extension "$output/data-cube-viewer.vsix" --force >/dev/null
+code "$output/demo.cube.json"
+printf 'VS Code: opened %s in Data Cube Viewer\n' "$output/demo.cube.json"
