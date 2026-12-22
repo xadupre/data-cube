@@ -196,6 +196,10 @@ if(DATA_CUBE_BUILD_FUZZERS)
   file(GLOB DATA_CUBE_FUZZ_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/fuzz_*.cc")
   foreach(fuzz_source IN LISTS DATA_CUBE_FUZZ_SOURCES)
     get_filename_component(fuzz_target "${fuzz_source}" NAME_WE)
+    if((fuzz_target STREQUAL "fuzz_read_excel" AND NOT DATA_CUBE_WITH_EXCEL) OR
+       (fuzz_target STREQUAL "fuzz_read_parquet" AND NOT DATA_CUBE_WITH_PARQUET))
+      continue()
+    endif()
     add_executable(${fuzz_target} "${fuzz_source}")
     target_link_libraries(${fuzz_target} PRIVATE lib_data_cube_fuzz)
     target_compile_definitions(${fuzz_target} PRIVATE

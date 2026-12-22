@@ -112,6 +112,8 @@ public:
       if (type == Stop)
         break;
       id = (head >> 4) != 0 ? id + (head >> 4) : zigzag();
+      if (id < INT16_MIN || id > INT16_MAX)
+        fail("the metadata is invalid (field id).");
       if (!on_field(id, type))
         skip(type);
     }
@@ -1164,14 +1166,17 @@ ColumnBlock convert_integer_column(ColumnData data, const SchemaElement &element
 
 ColumnBlock convert_int96(ColumnData data, const std::string &name) {
   auto ns = convert_integers(data, [&](const uint8_t *p) {
-    constexpr int64_t ns_per_day = 86400000000000;
+    constexpr int64_t ns_per_second = 1000000000, seconds_per_day = 86400;
     const int64_t in_day = load_signed<uint64_t>(p);
     const int64_t days = int64_t{load<uint32_t>(p + 8)} - 2440588; // Julian day of 1970-01-01
-    if (in_day < 0 || in_day >= ns_per_day || days < -200000 || days > 200000)
+    if (in_day < 0 || in_day >= seconds_per_day * ns_per_second || days < -200000 || days > 200000)
       fail("column '" + name + "' has an invalid timestamp.");
-    // Rounded up to the microsecond so that adding the remainder never overflows.
-    const int64_t us = days * 86400000000 + (in_day + 999) / 1000;
-    return detail::to_nanoseconds(us, 1000, name) - ((in_day + 999) / 1000 * 1000 - in_day);
+    int64_t res = 0;
+    if (!detail::combine_nanoseconds(days * seconds_per_day + in_day / ns_per_second,
+                                     in_day % ns_per_second, &res))
+      fail("column '" + name +
+           "' has a timestamp which does not fit into 64-bit nanoseconds (years 1677 to 2262).");
+    return res;
   });
   return ColumnBlock::from_timestamps(std::move(ns), std::move(data.valid));
 }

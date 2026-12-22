@@ -240,17 +240,24 @@ Table read_sqlite_bytes(std::string_view content, const std::string &query) {
   if (!content.starts_with(kMagic) || content.size() < 100)
     fail("file is not a database.");
   const Database db = open(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY);
-  auto *buffer = static_cast<unsigned char *>(sqlite3_malloc64(content.size()));
+  // SQLite may read a few bytes after the end of a malformed database, its documentation
+  // advises to allocate about 20 more bytes.
+  constexpr size_t padding = 32;
+  if (content.size() > static_cast<size_t>(std::numeric_limits<int64_t>::max()) - padding)
+    fail("file is too big.");
+  const size_t capacity = content.size() + padding;
+  auto *buffer = static_cast<unsigned char *>(sqlite3_malloc64(capacity));
   if (buffer == nullptr)
     fail("not enough memory.");
   std::memcpy(buffer, content.data(), content.size());
+  std::memset(buffer + content.size(), 0, padding);
   // A database in memory cannot use a write-ahead log: a checkpointed one is complete
   // without it, only the header has to change.
   if (buffer[18] == 2 && buffer[19] == 2)
     buffer[18] = buffer[19] = 1;
   // SQLite frees the buffer, even after an error.
   if (sqlite3_deserialize(db.get(), "main", buffer, static_cast<sqlite3_int64>(content.size()),
-                          static_cast<sqlite3_int64>(content.size()),
+                          static_cast<sqlite3_int64>(capacity),
                           SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_READONLY) !=
       SQLITE_OK)
     fail(db.get());

@@ -150,14 +150,18 @@ TEST(Readers, ParseDuration) {
       {"-1 days +23:00:00", -3600 * kSecond},
       {"-00:00:01.5", -kSecond - kSecond / 2},
       {"0 days 00:00:00.000000001", 1},
-      {"100:30", 361800 * kSecond}};
+      {"100:30", 361800 * kSecond},
+      {"106751 days 23:47:16.854775807", std::numeric_limits<int64_t>::max()},
+      {"-106751 days -23:47:16.854775808", std::numeric_limits<int64_t>::min()},
+      {"-106752 days +00:12:43.145224192", std::numeric_limits<int64_t>::min()}};
   for (const auto &[text, expected] : cases) {
     int64_t ns = -1;
     EXPECT_TRUE(parse_duration(text, &ns)) << text;
     EXPECT_EQ(ns, expected) << text;
   }
-  for (const std::string text : {"", " days", "1 days 2", "1:2", "00:60", "1:00:00.", "1:00:00x",
-                                 "9999999 days", "1 dayss"}) {
+  for (const std::string text :
+       {"", " days", "1 days 2", "1:2", "00:60", "1:00:00.", "1:00:00x", "9999999 days", "1 dayss",
+        "106751 days 23:47:16.854775808", "-106751 days -23:47:16.854775809"}) {
     int64_t ns = 0;
     EXPECT_FALSE(parse_duration(text, &ns)) << text;
   }
@@ -286,6 +290,15 @@ TEST(Readers, ExcelCells) {
   expect_column(table, "A _x", ColumnType::DateTime, {date("2024-02-29 01:00:00"), {}});
 }
 
+TEST(Readers, ExcelSurrogates) {
+  const auto table =
+      read_excel_bytes(workbook("<row><c t='inlineStr'><is><t>x</t></is></c></row>"
+                                "<row><c t='inlineStr'><is><t>_xD83D__xDE00_!</t></is></c></row>"
+                                "<row><c t='inlineStr'><is><t>_xD83D__x0041_</t></is></c></row>"));
+  expect_column(table, "x", ColumnType::String,
+                {std::string("\U0001F600!"), std::string("\uFFFD") + "A"});
+}
+
 TEST(Readers, ExcelCalendars) {
   const std::string rows = "<row><c><v>0</v></c></row><row><c s='1'><v>1</v></c></row>"
                            "<row><c s='1'><v>61</v></c></row>";
@@ -407,6 +420,43 @@ TEST(Readers, SqliteDisabled) {
 
 #ifdef DATA_CUBE_WITH_PARQUET
 
+namespace {
+
+std::string little_endian(uint64_t value, int n_bytes) {
+  std::string res;
+  for (int i = 0; i < n_bytes; ++i)
+    res += static_cast<char>(value >> (8 * i));
+  return res;
+}
+
+std::string with_footer(const std::string &pages, const std::string &footer) {
+  return "PAR1" + pages + footer + little_endian(footer.size(), 4) + "PAR1";
+}
+
+std::string bytes(std::initializer_list<int> values) {
+  std::string res;
+  for (int value : values)
+    res += static_cast<char>(value);
+  return res;
+}
+
+/// A file with one INT96 timestamp in column "t".
+std::string int96_file(int64_t days, uint64_t in_day) {
+  // One data page of 12 bytes with one plain value.
+  const std::string page = bytes({0x15, 0, 0x15, 24, 0x15, 24}) +
+                           bytes({0x2C, 0x15, 2, 0x15, 0, 0x15, 6, 0x15, 6, 0, 0}) +
+                           little_endian(in_day, 8) +
+                           little_endian(static_cast<uint64_t>(days + 2440588), 4);
+  const std::string schema = bytes({0x19, 0x2C}) + bytes({0x48, 1, 'r', 0x15, 2, 0}) +
+                             bytes({0x15, 6, 0x25, 0, 0x18, 1, 't', 0});
+  const std::string chunk =
+      bytes({0x3C, 0x15, 6, 0x35, 0, 0x16, 2, 0x26, 2 * 29, 0x26, 2 * 4, 0, 0});
+  return with_footer(page, bytes({0x15, 2}) + schema + bytes({0x16, 2, 0x19, 0x1C, 0x19, 0x1C}) +
+                               chunk + bytes({0x26, 2, 0, 0}));
+}
+
+} // namespace
+
 TEST(Readers, ParquetReference) {
   expect_reference(read_parquet(data_file("pyarrow_reference.parquet")));
   expect_reference(read_table(data_file("duckdb_reference.parquet")));
@@ -450,6 +500,17 @@ TEST(Readers, ParquetTypes) {
   EXPECT_EQ(table.column("required").get(20), Value(int64_t{20}));
 }
 
+TEST(Readers, ParquetInt96Bounds) {
+  const auto read = [](int64_t days, uint64_t in_day) {
+    return read_parquet_bytes(int96_file(days, in_day)).column("t").get(0);
+  };
+  EXPECT_EQ(read(1, 5), Value(Timestamp(kDay + 5)));
+  EXPECT_EQ(read(106751, 85636854775807), Value(Timestamp(std::numeric_limits<int64_t>::max())));
+  EXPECT_EQ(read(-106752, 763145224192), Value(Timestamp(std::numeric_limits<int64_t>::min())));
+  expect_error([&] { read(106751, 85636854775808); }, "does not fit");
+  expect_error([&] { read(-106752, 763145224191); }, "does not fit");
+}
+
 TEST(Readers, ParquetColumns) {
   const std::string nested = data_file("pyarrow_nested.parquet");
   const auto table = read_parquet(nested, {"name", "id"});
@@ -465,6 +526,10 @@ TEST(Readers, ParquetErrors) {
   expect_error([] { read_parquet(data_file("pyarrow_brotli.parquet")); }, "BROTLI");
   expect_error([] { read_parquet_bytes("hello, this is not a file"); }, "PAR1");
   expect_error([] { read_parquet_bytes("PARE    PARE"); }, "encrypted");
+  // The largest field id, followed by a relative one.
+  const std::string footer =
+      bytes({0x06, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0, 0x16, 0, 0});
+  expect_error([&] { read_parquet_bytes(with_footer("", footer)); }, "field id");
   const std::string content = content_of(data_file("pyarrow_reference.parquet"));
   expect_error([&] { read_parquet_bytes(content.substr(0, content.size() / 2)); }, "PAR1");
 }

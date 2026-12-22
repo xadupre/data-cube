@@ -36,6 +36,10 @@ private:
 /// Multiplies ticks into nanoseconds, throws if the result does not fit into an int64.
 int64_t to_nanoseconds(int64_t ticks, int64_t ns_per_tick, const std::string &column);
 
+/// Computes ``seconds * 10^9 + frac`` with *frac* in ``[0, 10^9)``, returns false if the result
+/// does not fit into an int64.
+bool combine_nanoseconds(int64_t seconds, int64_t frac, int64_t *ns);
+
 /// Appends cells to a column which remains typed as long as the cells share a type.
 class ColumnBuilder {
 public:

@@ -306,6 +306,17 @@ std::map<std::string, Relationship> read_relationships(Archive &archive, const s
   return res;
 }
 
+/// Reads the UTF-16 code unit Excel escapes as _xHHHH_ at a position.
+std::optional<uint32_t> escaped_unit(std::string_view text, size_t pos) {
+  uint32_t unit = 0;
+  if (pos + 7 > text.size() || text.substr(pos, 2) != "_x" || text[pos + 6] != '_')
+    return std::nullopt;
+  const char *digits = text.data() + pos + 2;
+  if (std::from_chars(digits, digits + 4, unit, 16).ptr != digits + 4)
+    return std::nullopt;
+  return unit;
+}
+
 /// Decodes the characters Excel escapes as _xHHHH_.
 std::string decode_escapes(std::string text) {
   size_t pos = text.find("_x");
@@ -314,16 +325,22 @@ std::string decode_escapes(std::string text) {
   std::string res;
   size_t start = 0;
   for (; pos != std::string::npos; pos = text.find("_x", pos)) {
-    uint32_t code = 0;
-    const char *digits = text.data() + pos + 2;
-    if (pos + 7 > text.size() || text[pos + 6] != '_' ||
-        std::from_chars(digits, digits + 4, code, 16).ptr != digits + 4) {
+    const auto unit = escaped_unit(text, pos);
+    if (!unit) {
       ++pos;
       continue;
     }
     res.append(text, start, pos - start);
-    detail::append_utf8(&res, code);
     pos += 7;
+    uint32_t code = *unit;
+    if (code >= 0xD800 && code < 0xDC00) { // first half of a surrogate pair
+      const auto low = escaped_unit(text, pos);
+      if (low && *low >= 0xDC00 && *low < 0xE000) {
+        code = 0x10000 + ((code - 0xD800) << 10) + (*low - 0xDC00);
+        pos += 7;
+      }
+    }
+    detail::append_utf8(&res, code);
     start = pos;
   }
   res.append(text, start);
