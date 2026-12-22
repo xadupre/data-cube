@@ -211,7 +211,7 @@ test("Sphinx builds the directive into an interactive, self-contained view", asy
     const dir = mkdtempSync(join(tmpdir(), "data-cube-sphinx-"));
     try {
         writeFileSync(join(dir, "conf.py"), 'extensions = ["data_cube.sphinx_viewer"]\n');
-        copyFileSync(join(repo, "docs", "viewer.rst"), join(dir, "index.rst"));
+        writeFileSync(join(dir, "index.rst"), "Viewer\n======\n\n.. cube-viewer:: viewer-demo.cube.json\n");
         copyFileSync(demo, join(dir, "viewer-demo.cube.json"));
         execFileSync(python, ["-m", "sphinx", "-qW", "-b", "html", dir, join(dir, "out")], { cwd: repo });
         await page.setContent(readFileSync(join(dir, "out", "index.html"), "utf8"));
@@ -296,6 +296,19 @@ test("VS Code webview computes the reductions with the C++ addon", async ({ page
         await page.getByRole("menuitemradio", { name: /maximum/ }).click();
         await expect(page.locator("tbody td")).toHaveText(["48", "860", "8", "180"]);
         expect(requests).toEqual([[[0, "sum"]], [[0, "sum"], [1, "sum"]], [[0, "sum"], [1, "max"]]]);
+    } finally {
+        await new Promise(resolve => server.close(resolve));
+    }
+});
+
+test("The TypeScript example application mounts the viewer and reduces with the C++ addon", async ({ page }) => {
+    const { start } = require("../../examples/viewer_app/dist/server.js");
+    const server = await start(demo);
+    try {
+        await page.goto(`http://127.0.0.1:${server.address().port}`);
+        await expect(page.locator("tbody td").first()).toHaveText("2");
+        await page.locator('th.dimension:text-is("date")').dragTo(page.getByRole("group", { name: "Reduction" }));
+        await expect(page.locator("tbody td")).toHaveText(["48", "460", "8", "90", "20", "860", "5", "180"]);
     } finally {
         await new Promise(resolve => server.close(resolve));
     }

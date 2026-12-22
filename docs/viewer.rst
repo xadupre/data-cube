@@ -1,5 +1,10 @@
+.. _l-viewer:
+
 Interactive cube viewer
 =======================
+
+.. image:: _static/viewer/pivot.png
+    :alt: The pivot table with its title and the Reduction, Values and Hide zones.
 
 The viewer shows a pivot table. The highlighted cells hold the dimension
 names: each column dimension sits above its column headers and the row
@@ -10,6 +15,9 @@ press Enter to move it to the other axis. Click a dimension name to reverse the
 order of its values. Click the arrow of a column header to sort the rows by
 that column: descending first, then ascending, then back to the dimension
 order. Missing values always come last.
+
+.. image:: _static/viewer/drag-dimension.png
+    :alt: The pivot table after dragging the model dimension onto the date dimension.
 
 Select cells like in a spreadsheet: click a cell or drag across a zone, click
 a row or column header to select the whole row or column, or click the empty
@@ -29,6 +37,9 @@ reduction; right-click the name to change it:
 * only ``⋀`` minimum and ``⋁`` maximum otherwise, for instance when a text
   value is shown.
 
+.. image:: _static/viewer/reduction-menu.png
+    :alt: A reduction marked by its symbol and the right-click menu listing the sum, minimum, maximum, mean and median.
+
 When several dimensions are reduced, the reductions apply from left to right.
 Missing values are ignored; a group with no value stays missing.
 
@@ -36,6 +47,9 @@ The **Values** zone lists the shown values; with more than one, each column
 is split into one sub-column per value. Drag a value into the **Hide** zone
 (or press Enter on it) to hide it and drag it back to show it again; drag a
 value onto another one in **Values** to reorder them.
+
+.. image:: _static/viewer/hide-select.png
+    :alt: The memory value moved to the Hide zone and a zone of selected cells.
 
 .. cube-viewer:: viewer-demo.cube.json
 
@@ -106,6 +120,14 @@ sample ``dist/viewer-demo/demo.cube.json`` with the **Data Cube Viewer**
 editor. Open your own exports the same way: use ``viewer.to_json()`` and a
 ``.cube.json`` filename. The file remains read-only in the viewer.
 
+.. image:: _static/viewer/vscode.png
+    :alt: The viewer opened in VS Code, with the first dimension reduced.
+
+The pictures of this page are generated from ``docs/viewer-demo.cube.json``
+by ``node unittests/browser/screenshots.cjs`` (after ``npm ci`` in
+``unittests/browser`` and ``npm run compile`` in ``vscode``), so that they stay
+in sync with the viewer.
+
 How it works
 ------------
 
@@ -150,6 +172,21 @@ snapshot and forwards the reductions to the addon over HTTP:
 
     DATA_CUBE_VIEWER=path/to/data-cube-viewer \
         node examples/embed_viewer/server.cjs my.cube.json
+
+``examples/viewer_app`` is the same application written in TypeScript: it loads
+one ``.cube.json`` snapshot, mounts the viewer in its own page and provides a
+``host`` calling ``createCube(snapshot).reduce(...)`` on the server. Run it with
+``npm ci && npm start`` in that directory, then open the printed address.
+
+.. literalinclude:: ../examples/viewer_app/src/server.ts
+    :language: typescript
+    :caption: examples/viewer_app/src/server.ts
+
+.. literalinclude:: ../examples/viewer_app/src/page.ts
+    :language: typescript
+    :caption: examples/viewer_app/src/page.ts
+
+``npm test`` there builds and tests it; the CI also runs it in Chromium.
 
 In a checkout, ``npm ci && npm run compile && npm run bundle`` in ``vscode/``
 builds the same directory in ``vscode/build/data-cube-viewer``, the default
