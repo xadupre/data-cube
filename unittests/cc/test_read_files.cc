@@ -264,8 +264,7 @@ TEST(ReadFiles, ExcelSheets) {
   EXPECT_EQ(column_strings(read_files({zip}, options), "sheet"),
             std::vector<std::string>({"first"}));
   options.sheet = "second";
-  EXPECT_EQ(column_strings(read_files({zip}, options), "x"),
-            std::vector<std::string>({value_to_string(Value(2.0))}));
+  EXPECT_EQ(column_strings(read_files({zip}, options), "x"), std::vector<std::string>({"2"}));
   options.all_sheets = true;
   const Table table = read_files({zip}, options);
   EXPECT_EQ(column_strings(table, "sheet"), std::vector<std::string>({"first", "second"}));

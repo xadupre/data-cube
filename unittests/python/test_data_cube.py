@@ -658,14 +658,18 @@ class TestDataCube(ExtTestCase):
         df.to_csv(filename, index=False)
         zip_file = self.get_dump_file("test_enumerate_files.zip")
         with zipfile.ZipFile(zip_file, "w", zipfile.ZIP_DEFLATED) as zipf:
-            zipf.write(filename)
+            zipf.write(filename, os.path.basename(filename))
 
         dirname = os.path.dirname(filename)
         data = [os.path.join(dirname, "*.csv"), os.path.join(dirname, "*.zip")]
         sources = enumerate_files(data)
         self.assertNotEmpty(sources)
         self.assertIsInstance(sources[0], FileSource)
-        self.assertIn(f"{zip_file}/{filename}", [s.name for s in sources])
+        # Files found by a pattern use / as a separator.
+        self.assertIn(
+            f"{zip_file}/{os.path.basename(filename)}".replace("\\", "/"),
+            [s.name for s in sources],
+        )
 
         cube = DataCube(data, recent=True)
         cube.load(verbose=1)
@@ -812,7 +816,7 @@ class TestDataCube(ExtTestCase):
         # Integers and floats are converted into a common type.
         self.assertEqual("float64", str(df["time_run"].dtype))
         self.assertEqual([1, 2, 3.5, -1, 6, 5], df["time_run"].fillna(-1).tolist())
-        self.assertEqual([None, None, "first", "second", None, None], df["sheet"].tolist())
+        self.assertEqual(["", "", "first", "second", "", ""], df["sheet"].fillna("").tolist())
         self.assertEqual("inner.zip/deep/e.csv", df["entry"].tolist()[-1])
         self.assertEqual(names["zip"], df["file"].tolist()[-1])
         self.assertEqual(

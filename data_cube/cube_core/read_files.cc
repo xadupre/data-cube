@@ -355,7 +355,7 @@ private:
         continue;
       }
       if (it->is_regular_file(status) && accept(options_, relative))
-        files.emplace_back(relative, to_utf8(it->path()));
+        files.emplace_back(relative, generic_utf8(it->path()));
     }
     if (error)
       throw std::invalid_argument("Unable to list the directory '" + path +
@@ -400,7 +400,7 @@ private:
     std::sort(found.begin(), found.end());
     found.erase(std::unique(found.begin(), found.end()), found.end());
     for (const auto &file : found)
-      add_named(to_utf8(file));
+      add_named(generic_utf8(file));
   }
 
   void walk(const fs::path &directory, bool relative, const std::vector<std::string> &parts,

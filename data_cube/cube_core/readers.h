@@ -177,6 +177,7 @@ struct ReadOptions {
  * recursively, a glob pattern (``*``, ``?``, ``[...]``, ``**`` for any number of
  * directories) or a zip archive. Zip archives, nested ones included, are explored.
  * The files of a directory are sorted, entries keep the order of their archive.
+ * Files found in a directory or by a pattern use ``/`` as a separator.
  * A path without wildcards which does not exist raises std::invalid_argument.
  */
 std::vector<FileSource> enumerate_files(const std::vector<std::string> &paths,
