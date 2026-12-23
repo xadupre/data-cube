@@ -78,19 +78,63 @@ bool has_wildcard(std::string_view text) {
   return text.find_first_of("*?[") != std::string_view::npos;
 }
 
+/// Decodes UTF-8, an invalid byte becomes a code point of its own (0xDC00 + byte)
+/// so that any byte sequence can be matched.
+std::u32string decode_utf8(std::string_view text) {
+  std::u32string res;
+  res.reserve(text.size());
+  size_t i = 0;
+  while (i < text.size()) {
+    const auto c = static_cast<unsigned char>(text[i]);
+    size_t n = 0;
+    char32_t cp = 0;
+    if (c < 0x80) {
+      n = 1;
+      cp = c;
+    } else if ((c & 0xE0) == 0xC0 && c >= 0xC2) {
+      n = 2;
+      cp = c & 0x1F;
+    } else if ((c & 0xF0) == 0xE0) {
+      n = 3;
+      cp = c & 0x0F;
+    } else if ((c & 0xF8) == 0xF0 && c <= 0xF4) {
+      n = 4;
+      cp = c & 0x07;
+    }
+    bool valid = n > 0 && i + n <= text.size();
+    for (size_t k = 1; valid && k < n; ++k) {
+      const auto d = static_cast<unsigned char>(text[i + k]);
+      valid = (d & 0xC0) == 0x80;
+      cp = (cp << 6) | (d & 0x3F);
+    }
+    // Overlong encodings, surrogates and values above U+10FFFF are invalid.
+    if (valid && ((n == 3 && cp < 0x800) || (n == 4 && (cp < 0x10000 || cp > 0x10FFFF)) ||
+                  (cp >= 0xD800 && cp <= 0xDFFF)))
+      valid = false;
+    if (!valid) {
+      res.push_back(0xDC00 + c);
+      ++i;
+      continue;
+    }
+    res.push_back(cp);
+    i += n;
+  }
+  return res;
+}
+
 /// Matches the set ``[...]`` starting at *p* (after ``[``), returns the position after ``]``
 /// or npos if the set is not closed.
-size_t match_set(std::string_view pattern, size_t p, char c, bool *matched) {
-  const bool negate = p < pattern.size() && (pattern[p] == '!' || pattern[p] == '^');
+size_t match_set(std::u32string_view pattern, size_t p, char32_t c, bool *matched) {
+  const bool negate = p < pattern.size() && (pattern[p] == U'!' || pattern[p] == U'^');
   if (negate)
     ++p;
   bool found = false;
   bool first = true;
-  while (p < pattern.size() && (first || pattern[p] != ']')) {
+  while (p < pattern.size() && (first || pattern[p] != U']')) {
     first = false;
-    char low = pattern[p];
-    char high = low;
-    if (p + 2 < pattern.size() && pattern[p + 1] == '-' && pattern[p + 2] != ']') {
+    char32_t low = pattern[p];
+    char32_t high = low;
+    if (p + 2 < pattern.size() && pattern[p + 1] == U'-' && pattern[p + 2] != U']') {
       high = pattern[p + 2];
       p += 2;
     }
@@ -99,40 +143,39 @@ size_t match_set(std::string_view pattern, size_t p, char c, bool *matched) {
     ++p;
   }
   if (p >= pattern.size())
-    return std::string_view::npos;
+    return std::u32string_view::npos;
   *matched = found != negate;
   return p + 1;
 }
 
-/// Matches a name like fnmatch: ``*`` matches any sequence (``/`` included), ``?`` any
-/// character, ``[...]`` a character of a set.
-bool match(std::string_view pattern, std::string_view text) {
+bool match_code_points(std::u32string_view pattern, std::u32string_view text) {
+  constexpr size_t npos = std::u32string_view::npos;
   size_t p = 0, t = 0;
-  size_t star = std::string_view::npos, star_text = 0;
+  size_t star = npos, star_text = 0;
   while (t < text.size()) {
-    if (p < pattern.size() && pattern[p] == '*') {
-      while (p < pattern.size() && pattern[p] == '*')
+    if (p < pattern.size() && pattern[p] == U'*') {
+      while (p < pattern.size() && pattern[p] == U'*')
         ++p;
       star = p;
       star_text = t;
       continue;
     }
     if (p < pattern.size()) {
-      if (pattern[p] == '?') {
+      if (pattern[p] == U'?') {
         ++p;
         ++t;
         continue;
       }
-      if (pattern[p] == '[') {
+      if (pattern[p] == U'[') {
         bool matched = false;
         const size_t next = match_set(pattern, p + 1, text[t], &matched);
-        if (next != std::string_view::npos) {
+        if (next != npos) {
           if (matched) {
             p = next;
             ++t;
             continue;
           }
-        } else if (text[t] == '[') {
+        } else if (text[t] == U'[') {
           ++p;
           ++t;
           continue;
@@ -143,14 +186,20 @@ bool match(std::string_view pattern, std::string_view text) {
         continue;
       }
     }
-    if (star == std::string_view::npos)
+    if (star == npos)
       return false;
     p = star;
     t = ++star_text;
   }
-  while (p < pattern.size() && pattern[p] == '*')
+  while (p < pattern.size() && pattern[p] == U'*')
     ++p;
   return p == pattern.size();
+}
+
+/// Matches a UTF-8 name like fnmatch: ``*`` matches any sequence (``/`` included),
+/// ``?`` any character, ``[...]`` a character of a set.
+bool match(std::string_view pattern, std::string_view text) {
+  return match_code_points(decode_utf8(pattern), decode_utf8(text));
 }
 
 bool match_any(const std::vector<std::string> &patterns, std::string_view name) {
@@ -286,6 +335,10 @@ public:
 
 // ------------------------------------------------------------------- enumeration
 
+constexpr size_t kMaxZipDepth = 8;
+constexpr size_t kMaxZipEntries = 1000000;
+constexpr uint64_t kMaxNestedZipBytes = uint64_t{1} << 31;
+
 class Enumerator {
 public:
   explicit Enumerator(const ReadOptions &options) : options_(options) {}
@@ -391,13 +444,35 @@ private:
 
   void add_archive(ZipArchive &archive, const std::string &path,
                    const std::vector<std::string> &parents) {
-    for (const auto &[entry, size] : archive.files()) {
+    const auto files = archive.files();
+    entries_ += files.size();
+    if (entries_ > kMaxZipEntries)
+      throw std::invalid_argument("Unable to read the zip archive '" + path +
+                                  "': it contains more than " + std::to_string(kMaxZipEntries) +
+                                  " entries.");
+    for (const auto &[entry, size] : files) {
       if (!accept(options_, entry))
         continue;
       std::vector<std::string> entries = parents;
       entries.push_back(entry);
       if (is_zip(entry)) {
         FileSource container{path, entries, size};
+        if (entries.size() > kMaxZipDepth)
+          throw std::invalid_argument("Unable to read the zip archive '" + container.name() +
+                                      "': more than " + std::to_string(kMaxZipDepth) +
+                                      " nested archives.");
+        nested_bytes_ += size;
+        if (nested_bytes_ > kMaxNestedZipBytes)
+          throw std::invalid_argument("Unable to read the zip archive '" + container.name() +
+                                      "': nested archives exceed " +
+                                      std::to_string(kMaxNestedZipBytes) + " bytes.");
+        // Gives the callback a chance to cancel even if no file is found.
+        ReadProgress progress;
+        progress.step = ReadStep::Enumerate;
+        progress.index = sources_.size();
+        progress.path = path;
+        progress.entry = container.entry();
+        notify(options_, progress);
         ZipArchive nested(archive.extract(entry), container.name());
         add_archive(nested, path, entries);
         continue;
@@ -469,6 +544,8 @@ private:
 
   const ReadOptions &options_;
   std::vector<FileSource> sources_;
+  size_t entries_ = 0;
+  uint64_t nested_bytes_ = 0;
 };
 
 // ----------------------------------------------------------------------- reading

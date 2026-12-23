@@ -94,7 +94,7 @@ Table read_table_bytes(std::string_view content, const std::string &filename);
 
 /// Step of read_files reported to a progress callback.
 enum class ReadStep : int {
-  Enumerate = 0, ///< a file was found, the total is not known yet
+  Enumerate = 0, ///< a file was found or a nested archive opened, the total is not known yet
   Read = 1,      ///< a file, a zip entry or a sheet was read
   Concat = 2,    ///< a column of the result was concatenated
 };
@@ -178,6 +178,8 @@ struct ReadOptions {
  * directories) or a zip archive. Zip archives, nested ones included, are explored.
  * The files of a directory are sorted, entries keep the order of their archive.
  * Files found in a directory or by a pattern use ``/`` as a separator.
+ * Patterns match UTF-8 characters. An archive may contain up to 1,000,000 entries in
+ * total, 8 levels of nested archives and 2 GiB of nested archives.
  * A path without wildcards which does not exist raises std::invalid_argument.
  */
 std::vector<FileSource> enumerate_files(const std::vector<std::string> &paths,

@@ -238,10 +238,45 @@ TEST(ReadFiles, Zip) {
   EXPECT_EQ(long_sources[0].entry(), long_name);
   EXPECT_EQ(column_strings(read_files({long_zip}), "name"), std::vector<std::string>({"L"}));
 
+  // Patterns match characters, not bytes.
+  const auto utf8 =
+      folder.write("utf8.zip", make_zip({{"\xc3\xa9.csv", "name\nE\n"}, {"ab.csv", "name\nAB\n"}}));
+  options = {};
+  options.include = {"?.csv"};
+  EXPECT_EQ(names_of(enumerate_files({utf8}, options)),
+            std::vector<std::string>({utf8 + "/\xc3\xa9.csv"}));
+  options.include = {"[\xc3\xa9-\xc3\xaa].csv"};
+  EXPECT_EQ(names_of(enumerate_files({utf8}, options)).size(), 1u);
+  options.include.clear();
+  options.exclude = {"?.csv"};
+  EXPECT_EQ(names_of(enumerate_files({utf8}, options)),
+            std::vector<std::string>({utf8 + "/ab.csv"}));
+
   folder.write("bad.zip", "not a zip");
   expect_error([&] { read_files({folder.path("bad.zip")}); }, "bad.zip");
   const auto broken = folder.write("broken.zip", make_zip({{"x.parquet", "not parquet"}}));
   expect_error([&] { read_files({broken}); }, "broken.zip/x.parquet");
+}
+
+TEST(ReadFiles, ZipLimits) {
+  Folder folder("zip_limits");
+  std::string zip = make_zip({{"a.csv", "x\n1\n"}});
+  for (int i = 0; i < 9; ++i)
+    zip = make_zip({{"n.zip", zip}});
+  const auto deep = folder.write("deep.zip", zip);
+  expect_error([&] { enumerate_files({deep}); }, "more than 8 nested archives");
+
+  // An archive without any file to read can still be cancelled.
+  const auto empty = folder.write("empty.zip", make_zip({{"n.zip", make_zip({{"n.zip", ""}})}}));
+  ReadOptions options;
+  size_t calls = 0;
+  options.progress = [&](const ReadProgress &p) {
+    EXPECT_EQ(p.step, ReadStep::Enumerate);
+    EXPECT_EQ(p.index, 0u);
+    return ++calls < 1;
+  };
+  EXPECT_THROW(enumerate_files({empty}, options), ReadCancelled);
+  EXPECT_EQ(calls, 1u);
 }
 
 #else
