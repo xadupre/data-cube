@@ -3,7 +3,12 @@
 Interactive cube viewer
 =======================
 
-.. image:: _static/viewer/pivot.png
+.. image:: _static/viewer/pivot-light.png
+    :class: only-light
+    :alt: The pivot table with its title and the Reduction, Values and Hide zones.
+
+.. image:: _static/viewer/pivot-dark.png
+    :class: only-dark
     :alt: The pivot table with its title and the Reduction, Values and Hide zones.
 
 The viewer shows a pivot table. The highlighted cells hold the dimension
@@ -16,7 +21,12 @@ order of its values. Click the arrow of a column header to sort the rows by
 that column: descending first, then ascending, then back to the dimension
 order. Missing values always come last.
 
-.. image:: _static/viewer/drag-dimension.png
+.. image:: _static/viewer/drag-dimension-light.png
+    :class: only-light
+    :alt: The pivot table after dragging the model dimension onto the date dimension.
+
+.. image:: _static/viewer/drag-dimension-dark.png
+    :class: only-dark
     :alt: The pivot table after dragging the model dimension onto the date dimension.
 
 Select cells like in a spreadsheet: click a cell or drag across a zone, click
@@ -37,7 +47,12 @@ reduction; right-click the name to change it:
 * only ``⋀`` minimum and ``⋁`` maximum otherwise, for instance when a text
   value is shown.
 
-.. image:: _static/viewer/reduction-menu.png
+.. image:: _static/viewer/reduction-menu-light.png
+    :class: only-light
+    :alt: A reduction marked by its symbol and the right-click menu listing the sum, minimum, maximum, mean and median.
+
+.. image:: _static/viewer/reduction-menu-dark.png
+    :class: only-dark
     :alt: A reduction marked by its symbol and the right-click menu listing the sum, minimum, maximum, mean and median.
 
 When several dimensions are reduced, the reductions apply from left to right.
@@ -48,7 +63,12 @@ is split into one sub-column per value. Drag a value into the **Hide** zone
 (or press Enter on it) to hide it and drag it back to show it again; drag a
 value onto another one in **Values** to reorder them.
 
-.. image:: _static/viewer/hide-select.png
+.. image:: _static/viewer/hide-select-light.png
+    :class: only-light
+    :alt: The memory value moved to the Hide zone and a zone of selected cells.
+
+.. image:: _static/viewer/hide-select-dark.png
+    :class: only-dark
     :alt: The memory value moved to the Hide zone and a zone of selected cells.
 
 .. cube-viewer:: viewer-demo.cube.json
@@ -120,7 +140,12 @@ sample ``dist/viewer-demo/demo.cube.json`` with the **Data Cube Viewer**
 editor. Open your own exports the same way: use ``viewer.to_json()`` and a
 ``.cube.json`` filename. The file remains read-only in the viewer.
 
-.. image:: _static/viewer/vscode.png
+.. image:: _static/viewer/vscode-light.png
+    :class: only-light
+    :alt: The viewer opened in VS Code, with the first dimension reduced.
+
+.. image:: _static/viewer/vscode-dark.png
+    :class: only-dark
     :alt: The viewer opened in VS Code, with the first dimension reduced.
 
 The pictures of this page are generated from ``docs/viewer-demo.cube.json``
@@ -187,7 +212,12 @@ one ``.cube.json`` snapshot, mounts the viewer in its own page and provides a
     :language: typescript
     :caption: examples/viewer_app/src/page.ts
 
-.. image:: _static/viewer/app.png
+.. image:: _static/viewer/app-light.png
+    :class: only-light
+    :alt: The example application, with the first dimension reduced by the server.
+
+.. image:: _static/viewer/app-dark.png
+    :class: only-dark
     :alt: The example application, with the first dimension reduced by the server.
 
 ``npm test`` there builds and tests it; the CI also runs it in Chromium.
