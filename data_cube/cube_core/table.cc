@@ -497,6 +497,8 @@ std::string decode_text(std::string_view content, const std::string &encoding) {
   if (name == "utf8" || name == "utf8sig") {
     if (content.starts_with("\xEF\xBB\xBF"))
       content.remove_prefix(3);
+    if (!detail::is_utf8(content))
+      throw std::invalid_argument("The CSV content is not valid utf-8.");
     return std::string(content);
   }
   if (name == "utf16" || name == "utf16le" || name == "utf16be") {
