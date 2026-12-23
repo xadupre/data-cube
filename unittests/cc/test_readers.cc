@@ -202,9 +202,9 @@ std::string relationship(const std::string &id, const std::string &type,
 
 /// A workbook with two sheets, *rows* is the content of the first one.
 /// Styles: 1 date, 2 elapsed time, 3 time, 4 number with misleading letters.
-std::string workbook(const std::string &rows, const std::string &strings = "",
+Files workbook_files(const std::string &rows, const std::string &strings = "",
                      const std::string &properties = "") {
-  return make_zip(
+  return Files(
       {{"_rels/.rels", "<?xml version='1.0' encoding='UTF-8'?>\n<Relationships>" +
                            relationship("rId1", "officeDocument", "xl/workbook.xml") +
                            "</Relationships>"},
@@ -230,6 +230,11 @@ std::string workbook(const std::string &rows, const std::string &strings = "",
        {"xl/worksheets/sheet1.xml", "<worksheet><sheetData>" + rows + "</sheetData></worksheet>"},
        {"xl/worksheets/sheet2.xml", "<worksheet><sheetData><row><c><v>1</v></c></row>"
                                     "<row><c><v>2</v></c></row></sheetData></worksheet>"}});
+}
+
+std::string workbook(const std::string &rows, const std::string &strings = "",
+                     const std::string &properties = "") {
+  return make_zip(workbook_files(rows, strings, properties));
 }
 
 std::string number_cell(const std::string &reference, int style, double value) {
@@ -319,10 +324,26 @@ TEST(Readers, ExcelErrors) {
       {"<row><c r='A1'><v>1</v></c><c r='A1'><v>1</v></c></row>", "twice"},
       {"<row><c s='1'><v>999999</v></c></row>", "nanoseconds"},
       {"<!DOCTYPE a>", "document type"},
-      {"<row a=1>", "quoted"}};
+      {"<row a=1>", "quoted"},
+      {"<row><c><v>1</v></c>", "'</sheetData>' does not close '<row>'"},
+      {"<row><c><v>1</v></c></row></sheetData>", "'</worksheet>' does not close"},
+      {"</sheetData></worksheet></worksheet>", "does not close any element"},
+      {"</sheetData></worksheet><worksheet><sheetData>", "more than one root"}};
   for (const auto &[rows, text] : cases)
     expect_error([&, &rows = rows] { read_excel_bytes(workbook(rows)); }, text);
   EXPECT_EQ(read_excel_bytes(workbook("")).num_columns(), 0u);
+
+  // A document cut after some cells must not become a partial table.
+  const std::vector<std::pair<std::string, std::string>> truncated = {
+      {"xl/worksheets/sheet1.xml", "<worksheet><sheetData><row><c><v>1</v></c></row>"},
+      {"xl/sharedStrings.xml", "<sst><si><t>a</t></si>"},
+      {"xl/worksheets/sheet1.xml", ""},
+      {"xl/worksheets/sheet1.xml", "  "}};
+  for (const auto &[part, content] : truncated) {
+    auto files = workbook_files("<row><c t='s'><v>0</v></c></row>", "<si><t>a</t></si>");
+    files[part] = content;
+    expect_error([&] { read_excel_bytes(make_zip(files)); }, "truncated");
+  }
 }
 
 #else

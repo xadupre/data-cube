@@ -124,6 +124,7 @@ std::string unescape(std::string_view text) {
 }
 
 /// Pull parser for the subset of XML used by workbooks: no document type.
+/// It checks every element is closed so that a truncated document is not read partially.
 class XmlReader {
 public:
   enum class Event { Start, End, Text, Eof };
@@ -136,6 +137,7 @@ public:
   Event next() {
     if (self_closed_) {
       self_closed_ = false;
+      open_.pop_back();
       return Event::End;
     }
     while (pos_ < doc_.size()) {
@@ -164,11 +166,22 @@ public:
         while (!name.empty() && is_space(name.back()))
           name.remove_suffix(1);
         name_ = local_name(name);
+        if (open_.empty() || open_.back() != name_)
+          fail("an XML document is invalid: '</" + std::string(name_) + ">' does not close " +
+               (open_.empty() ? std::string("any element")
+                              : "'<" + std::string(open_.back()) + ">'") +
+               ".");
+        open_.pop_back();
         return Event::End;
       } else {
+        if (has_root_ && open_.empty())
+          fail("an XML document has more than one root element.");
+        has_root_ = true;
         return start_tag();
       }
     }
+    if (!has_root_ || !open_.empty())
+      fail("an XML document is truncated.");
     return Event::Eof;
   }
 
@@ -216,6 +229,7 @@ private:
   Event start_tag() {
     ++pos_;
     name_ = read_name();
+    open_.push_back(name_);
     attributes_.clear();
     while (true) {
       skip_spaces();
@@ -252,6 +266,8 @@ private:
   std::string_view doc_;
   size_t pos_ = 0;
   bool self_closed_ = false;
+  bool has_root_ = false;
+  std::vector<std::string_view> open_;
   std::string_view name_;
   std::string text_;
   std::vector<std::pair<std::string_view, std::string_view>> attributes_;
