@@ -889,8 +889,8 @@ class TestDataCube(ExtTestCase):
         events = []
         table = read_files(paths, progress=lambda p: events.append((p.step, p.index, p)))
         steps = [e[0] for e in events]
-        self.assertEqual([ReadStep.Enumerate] * 4 + [ReadStep.Read] * 4, steps[:8])
-        self.assertEqual([ReadStep.Concat] * table.num_columns, steps[8:])
+        self.assertEqual([ReadStep.Enumerate] * 5 + [ReadStep.Read] * 4, steps[:9])
+        self.assertEqual([ReadStep.Concat] * table.num_columns, steps[9:])
         reads = [e[2] for e in events if e[0] == ReadStep.Read]
         self.assertEqual([1, 2, 3, 4], [p.index for p in reads])
         self.assertEqual({4}, {p.total for p in reads})
