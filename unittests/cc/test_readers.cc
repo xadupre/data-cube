@@ -326,7 +326,7 @@ TEST(Readers, ExcelErrors) {
       {"<!DOCTYPE a>", "document type"},
       {"<row a=1>", "quoted"},
       {"<row><c><v>1</v></c>", "'</sheetData>' does not close '<row>'"},
-      {"<row><c><v>1</v></c></row></sheetData>", "'</worksheet>' does not close"},
+      {"<row><c><v>1</v></c></row></sheetData>", "'</sheetData>' does not close '<worksheet>'"},
       {"</sheetData></worksheet></worksheet>", "does not close any element"},
       {"</sheetData></worksheet><worksheet><sheetData>", "more than one root"}};
   for (const auto &[rows, text] : cases)
