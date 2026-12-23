@@ -1,6 +1,7 @@
 import datetime
 import io
 import os
+import sqlite3
 import textwrap
 import unittest
 import zipfile
@@ -8,7 +9,7 @@ import numpy as np
 import pandas
 import ml_dtypes
 from data_cube.ext_test_case import ExtTestCase, hide_stdout, skipif_ci_windows
-from data_cube._log_helper import enumerate_csv_files, open_dataframe, filter_data
+from data_cube._log_helper import enumerate_csv_files, open_dataframe, open_table, filter_data
 from data_cube import DataCube, CubePlot, CubeViewDef, breaking_last_point, mann_kendall
 from data_cube import (
     ColumnBlock,
@@ -17,6 +18,12 @@ from data_cube import (
     Table,
     Timestamp,
     column_to_numpy,
+    read_csv,
+    read_excel,
+    read_parquet,
+    read_parquet_bytes,
+    read_sqlite,
+    table_to_dataframe,
     to_column,
 )
 
@@ -656,6 +663,112 @@ class TestDataCube(ExtTestCase):
         cube.load(verbose=1)
         self.assertEqual((3, 11), cube.shape)
         self.assertIn("RAWFILENAME", cube.data.columns)
+        self.clean_dump()
+
+    def readable_files(self, prefix):
+        df = pandas.DataFrame(
+            {
+                "date": pandas.to_datetime(["2025-01-01", "2025-01-01", "2025-01-02"]),
+                "model_name": ["A", "é,B", "A"],
+                "n_ops": [3, 4, 5],
+                "time_run": [0.5, np.nan, 0.75],
+            }
+        )
+        names = {
+            ext: self.get_dump_file(f"{prefix}.{ext}") for ext in ["csv", "xlsx", "db", "sqlite"]
+        }
+        df.to_csv(names["csv"], index=False)
+        df.to_excel(names["xlsx"], index=False)
+        for ext in ["db", "sqlite"]:
+            if os.path.exists(names[ext]):
+                os.remove(names[ext])
+            con = sqlite3.connect(names[ext])
+            con.execute(
+                "CREATE TABLE logs "
+                "(date TIMESTAMP, model_name TEXT, n_ops INTEGER, time_run REAL)"
+            )
+            con.executemany(
+                "INSERT INTO logs VALUES (?, ?, ?, ?)",
+                [
+                    ("2025-01-01 00:00:00", "A", 3, 0.5),
+                    ("2025-01-01 00:00:00", "é,B", 4, None),
+                    ("2025-01-02 00:00:00", "A", 5, 0.75),
+                ],
+            )
+            con.commit()
+            con.close()
+        return df, names
+
+    def test_open_table_formats(self):
+        df, names = self.readable_files("test_open_table_formats")
+        zip_file = self.get_dump_file("test_open_table_formats.zip")
+        with zipfile.ZipFile(zip_file, "w", zipfile.ZIP_DEFLATED) as zipf:
+            for name in names.values():
+                zipf.write(name, os.path.basename(name))
+        # The csv reader does not infer dates.
+        for ext, name in names.items():
+            for data in [name, (os.path.basename(name), "", os.path.basename(name), zip_file)]:
+                with self.subTest(ext=ext, data=data):
+                    got = table_to_dataframe(open_table(data)).drop(columns="RAWFILENAME")
+                    got["date"] = pandas.to_datetime(got["date"]).astype("datetime64[ns]")
+                    pandas.testing.assert_frame_equal(
+                        df.astype({"date": "datetime64[ns]"}), got, check_dtype=False
+                    )
+        self.assertEqual(5, len(list(enumerate_csv_files([names["db"], zip_file]))))
+        for data in [names["xlsx"], names["sqlite"]]:
+            self.assertEqual((3, 5), open_dataframe(data).shape)
+            cube = DataCube([data], keys=["model_name"], values=["time_.*", "n_.*"]).load()
+            self.assertEqual(
+                [0.5, 0.75], cube.data.query("model_name == 'A'")["time_run"].tolist()
+            )
+        # The same rows found in every file.
+        cube = DataCube(zip_file, keys=["model_name"], values=["time_.*", "n_.*"], recent=True)
+        self.assertEqual(2, cube.load().shape[0])
+        self.clean_dump()
+
+    def test_open_table_parquet(self):
+        data = os.path.join(os.path.dirname(__file__), "..", "data")
+        if not os.path.exists(data):
+            raise unittest.SkipTest("the data files are not available")
+        name = os.path.join(data, "pyarrow_reference.parquet")
+        df = table_to_dataframe(open_table(name))
+        self.assertEqual(
+            ["id", "score", "name", "date", "elapsed", "RAWFILENAME"], df.columns.tolist()
+        )
+        self.assertEqual("datetime64[ns]", str(df["date"].dtype))
+        self.assertEqual("timedelta64[ns]", str(df["elapsed"].dtype))
+        self.assertEqual(["name", "id"], read_parquet(name, columns=["name", "id"]).names)
+        with open(name, "rb") as f:
+            content = f.read()
+        self.assertEqual(4, read_parquet_bytes(content).num_rows)
+        self.assertRaise(lambda: read_parquet_bytes(content[:-1]), ValueError)
+        self.assertRaise(
+            lambda: read_parquet(os.path.join(data, "pyarrow_brotli.parquet")), ValueError
+        )
+
+    def test_readers_arguments(self):
+        _, names = self.readable_files("test_readers_arguments")
+        self.assertEqual(3, read_excel(names["xlsx"], sheet="Sheet1").num_rows)
+        self.assertRaise(lambda: read_excel(names["xlsx"], sheet="none"), ValueError)
+        table = read_sqlite(names["db"], "SELECT SUM(n_ops) AS total FROM logs")
+        self.assertEqual({"total": [12]}, table_to_dataframe(table).to_dict(orient="list"))
+        self.assertRaise(lambda: read_sqlite(names["db"], "DELETE FROM logs"), ValueError)
+        self.assertRaise(lambda: read_sqlite(names["db"] + ".none"), ValueError)
+        name = self.get_dump_file("test_readers_arguments_latin1.csv")
+        with open(name, "wb") as f:
+            f.write("day;id;nom\n2025-01-02;007;'é;è'\n".encode("latin-1"))
+        table = read_csv(
+            name,
+            separator=";",
+            quote="'",
+            encoding="latin-1",
+            column_types={"id": ColumnType.String},
+            date_columns=["day"],
+        )
+        self.assertEqual(
+            {"day": [pandas.Timestamp("2025-01-02")], "id": ["007"], "nom": ["é;è"]},
+            table_to_dataframe(table).to_dict(orient="list"),
+        )
         self.clean_dump()
 
     def test_duplicate(self):

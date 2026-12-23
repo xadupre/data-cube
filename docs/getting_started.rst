@@ -35,6 +35,13 @@ The C++ library alone (static library, headers, CMake package
     cmake --build build/cpp --parallel
     cmake --install build/cpp
 
+The readers of Excel, SQLite and Parquet files need miniz, SQLite and zstd. CMake
+downloads their sources, checks their hashes and compiles them.
+``-DDATA_CUBE_WITH_EXCEL=OFF``, ``-DDATA_CUBE_WITH_SQLITE=OFF`` and
+``-DDATA_CUBE_WITH_PARQUET=OFF`` remove them. Without network access,
+``-DFETCHCONTENT_SOURCE_DIR_MINIZ=<dir>``, ``-DFETCHCONTENT_SOURCE_DIR_SQLITE=<dir>`` and
+``-DFETCHCONTENT_SOURCE_DIR_ZSTD=<dir>`` use sources which are already unpacked.
+
 A first cube
 ++++++++++++
 
@@ -95,6 +102,40 @@ The same in C++:
 
     find_package(data_cube CONFIG REQUIRED)
     target_link_libraries(my_target PRIVATE data_cube::lib_data_cube)
+
+Reading files
++++++++++++++
+
+:class:`data_cube.DataCube` accepts file names and patterns. The extension selects the
+reader: ``.csv``, ``.xlsx``, ``.parquet``, ``.db`` or ``.sqlite``, and ``.zip`` for an
+archive of them. All readers are implemented in C++.
+
+.. code-block:: python
+
+    cube = DataCube(["logs/*.parquet", "logs.zip"], keys=["model_.*"], values=["time_.*"])
+
+The readers are also available as functions returning a table:
+
+.. code-block:: python
+
+    from data_cube import read_csv, read_excel, read_parquet, read_sqlite, table_to_dataframe
+
+    table = read_excel("logs.xlsx", sheet="results")
+    table = read_sqlite("logs.db", "SELECT date, model, time FROM runs WHERE time > 0")
+    table = read_parquet("logs.parquet", columns=["date", "model", "time"])
+    table = read_csv("logs.csv", separator=";", encoding="latin-1", date_columns=["date"])
+    df = table_to_dataframe(table)
+
+Integers, floats, strings, timestamps, durations and missing values keep their type.
+A file which cannot be read raises :class:`ValueError`:
+
+* Excel: legacy ``.xls`` files and workbooks protected by a password are not supported,
+  formulas return the value stored by the last application which saved the file,
+* SQLite: the database is opened read-only and the query must be a single statement;
+  without a query, the database must contain a single table,
+* Parquet: only flat columns, encoded with PLAIN, dictionary or RLE, compressed with
+  snappy, gzip or zstd. Nested columns, other encodings and codecs, encrypted files are
+  rejected with an error naming them.
 
 Row-filtered subcubes
 +++++++++++++++++++++

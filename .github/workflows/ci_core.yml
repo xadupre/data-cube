@@ -108,6 +108,11 @@ jobs:
           if [ "${{ runner.os }}" = "Linux" ]; then
             cmake -S data_compute_cpu -B build/cpu-fma -DCMAKE_CXX_FLAGS=-mfma
             cmake --build build/cpu-fma --target data_compute_cpu --parallel
+            cmake -S . -B build/no-readers -DCMAKE_BUILD_TYPE=Release -DDATA_CUBE_BUILD_PYTHON=OFF \
+              -DDATA_CUBE_BUILD_TESTS=ON -DDATA_CUBE_INSTALL=OFF -DDATA_CUBE_WITH_EXCEL=OFF \
+              -DDATA_CUBE_WITH_SQLITE=OFF -DDATA_CUBE_WITH_PARQUET=OFF
+            cmake --build build/no-readers --parallel
+            ctest --test-dir build/no-readers --output-on-failure
           fi
           cmake --install build/cpp --config Release
           cmake -S unittests/consumer -B build/consumer -DCMAKE_PREFIX_PATH="$prefix"

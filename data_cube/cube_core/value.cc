@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <limits>
 
+#include "cube_core/detail/reader_helpers.h"
+
 #ifdef __APPLE__
 #include <cerrno>
 #include <cstdlib>
@@ -287,6 +289,19 @@ bool parse_int64(std::string_view text, int64_t *value) {
   return res.ec == std::errc() && res.ptr == text.data() + text.size();
 }
 
+bool detail::combine_nanoseconds(int64_t seconds, int64_t frac, int64_t *ns) {
+  constexpr int64_t max_seconds = std::numeric_limits<int64_t>::max() / kNsPerSecond;
+  constexpr int64_t min_seconds = std::numeric_limits<int64_t>::min() / kNsPerSecond;
+  if (seconds > max_seconds || seconds < min_seconds - 1 ||
+      (seconds == max_seconds && frac > std::numeric_limits<int64_t>::max() % kNsPerSecond) ||
+      (seconds == min_seconds - 1 &&
+       frac < kNsPerSecond + std::numeric_limits<int64_t>::min() % kNsPerSecond))
+    return false;
+  *ns = seconds < min_seconds ? (seconds + 1) * kNsPerSecond + (frac - kNsPerSecond)
+                              : seconds * kNsPerSecond + frac;
+  return true;
+}
+
 bool parse_timestamp(std::string_view text, int64_t *ns) {
   std::string_view s = trim(text);
   if (s.empty())
@@ -376,16 +391,64 @@ bool parse_timestamp(std::string_view text, int64_t *ns) {
       days_from_civil(year, static_cast<unsigned>(month), static_cast<unsigned>(day));
   const int64_t seconds = days * kSecondsPerDay + hour * 3600 + minute * 60 + second - offset;
   // Nanoseconds since the epoch must fit into an int64 (years 1677 to 2262).
-  constexpr int64_t max_seconds = std::numeric_limits<int64_t>::max() / kNsPerSecond;
-  constexpr int64_t min_seconds = std::numeric_limits<int64_t>::min() / kNsPerSecond;
-  if (seconds > max_seconds || seconds < min_seconds - 1 ||
-      (seconds == max_seconds && frac > std::numeric_limits<int64_t>::max() % kNsPerSecond) ||
-      (seconds == min_seconds - 1 &&
-       frac < kNsPerSecond + std::numeric_limits<int64_t>::min() % kNsPerSecond))
+  return detail::combine_nanoseconds(seconds, frac, ns);
+}
+
+bool parse_duration(std::string_view text, int64_t *ns) {
+  std::string_view s = trim(text);
+  if (parse_int64(s.ends_with("ns") ? s.substr(0, s.size() - 2) : s, ns))
+    return true;
+  size_t pos = 0;
+  // Bounds keep every intermediate value far from an overflow.
+  int64_t days = 0, hour = 0, minute = 0, second = 0, frac = 0;
+  int64_t day_sign = 1, sign = 1;
+  if (const size_t day = s.find(" day"); day != std::string_view::npos) {
+    if (s.front() == '-') {
+      day_sign = -1;
+      ++pos;
+    }
+    if (!read_number(s, &pos, 1, 7, &days) || pos != day)
+      return false;
+    pos += 4;
+    if (pos < s.size() && s[pos] == 's')
+      ++pos;
+    if (pos < s.size() && s[pos] == ',')
+      ++pos;
+    if (pos < s.size() && s[pos++] != ' ')
+      return false;
+  }
+  if (pos < s.size()) {
+    if (s[pos] == '-' || s[pos] == '+')
+      sign = s[pos++] == '-' ? -1 : 1;
+    if (!read_number(s, &pos, 1, 7, &hour) || pos >= s.size() || s[pos++] != ':' ||
+        !read_number(s, &pos, 2, 2, &minute))
+      return false;
+    if (pos < s.size() && s[pos] == ':') {
+      ++pos;
+      if (!read_number(s, &pos, 2, 2, &second))
+        return false;
+      if (pos < s.size() && s[pos] == '.') {
+        const size_t start = ++pos;
+        int64_t scale = kNsPerSecond;
+        for (; pos < s.size() && s[pos] >= '0' && s[pos] <= '9'; ++pos) {
+          scale /= 10;
+          frac += scale * (s[pos] - '0');
+        }
+        if (pos == start)
+          return false;
+      }
+    }
+  } else if (pos == 0) {
     return false;
-  *ns = seconds < min_seconds ? (seconds + 1) * kNsPerSecond + (frac - kNsPerSecond)
-                              : seconds * kNsPerSecond + frac;
-  return true;
+  }
+  if (pos != s.size() || minute > 59 || second > 59)
+    return false;
+  int64_t seconds = day_sign * days * kSecondsPerDay + sign * (hour * 3600 + minute * 60 + second);
+  if (sign < 0 && frac > 0) {
+    --seconds;
+    frac = kNsPerSecond - frac;
+  }
+  return detail::combine_nanoseconds(seconds, frac, ns);
 }
 
 std::string format_timestamp(int64_t ns) {

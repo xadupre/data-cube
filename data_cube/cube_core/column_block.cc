@@ -1238,13 +1238,13 @@ ColumnBlock ColumnBlock::cast(ColumnType type) const {
       };
       if (const auto *str = std::get_if<std::string>(&value)) {
         std::string_view text = *str;
-        if (type == ColumnType::Duration && text.ends_with("ns"))
-          text.remove_suffix(2);
         if (type == ColumnType::DateTime || type == ColumnType::Duration ||
             type == ColumnType::Int64) {
           int64_t integer;
-          if (type == ColumnType::DateTime ? !parse_timestamp(text, &integer)
-                                           : !parse_int64(text, &integer))
+          const bool parsed = type == ColumnType::DateTime   ? parse_timestamp(text, &integer)
+                              : type == ColumnType::Duration ? parse_duration(text, &integer)
+                                                             : parse_int64(text, &integer);
+          if (!parsed)
             throw conversion_error();
           value = integer;
         } else if (type == ColumnType::UINT64) {

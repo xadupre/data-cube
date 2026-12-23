@@ -17,8 +17,10 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <string_view>
 
 #include "cube_core/data_cube.h"
+#include "cube_core/readers.h"
 #include "cube_core/stats.h"
 
 namespace nb = nanobind;
@@ -366,9 +368,88 @@ NB_MODULE(_cubepy, m) {
       .def("to_string", &Table::to_string, "max_rows"_a = 20, "Text representation.")
       .def("__str__", [](const Table &t) { return t.to_string(); });
 
-  m.def("read_csv", &read_csv, "filename"_a, "separator"_a = ',', "Reads a CSV file.");
-  m.def("read_csv_string", &read_csv_string, "content"_a, "separator"_a = ',',
-        "Parses a CSV content.");
+  m.def(
+      "read_csv",
+      [](const std::string &filename, char separator, std::optional<char> quote,
+         const std::string &encoding, const std::map<std::string, ColumnType> &column_types,
+         const std::vector<std::string> &date_columns) {
+        const nb::gil_scoped_release release;
+        return read_csv(filename, CsvOptions{separator, quote.value_or('\0'), encoding,
+                                             column_types, date_columns});
+      },
+      "filename"_a, "separator"_a = ',', "quote"_a.none() = '"', "encoding"_a = "utf-8",
+      "column_types"_a = std::map<std::string, ColumnType>(),
+      "date_columns"_a = std::vector<std::string>(),
+      "Reads a CSV file. *quote* is None to disable quoting, *encoding* is utf-8, latin-1, "
+      "cp1252, utf-16, utf-16-le or utf-16-be, *column_types* maps names to a "
+      "type, the type of the other columns is inferred, *date_columns* are parsed as "
+      "timestamps.");
+  m.def(
+      "read_csv_string",
+      [](const std::string &content, char separator, std::optional<char> quote,
+         const std::map<std::string, ColumnType> &column_types,
+         const std::vector<std::string> &date_columns) {
+        const nb::gil_scoped_release release;
+        return read_csv_string(content, CsvOptions{separator, quote.value_or('\0'), "utf-8",
+                                                   column_types, date_columns});
+      },
+      "content"_a, "separator"_a = ',', "quote"_a.none() = '"',
+      "column_types"_a = std::map<std::string, ColumnType>(),
+      "date_columns"_a = std::vector<std::string>(), "Parses a CSV content, see :func:`read_csv`.");
+
+  const auto view = [](const nb::bytes &content) {
+    return std::string_view(content.c_str(), content.size());
+  };
+  m.def("read_excel", &read_excel, "filename"_a, "sheet"_a = "",
+        nb::call_guard<nb::gil_scoped_release>(),
+        "Reads a sheet of an Excel workbook (.xlsx), the first one by default. The first "
+        "non-empty row is the header.");
+  m.def(
+      "read_excel_bytes",
+      [view](const nb::bytes &content, const std::string &sheet) {
+        const auto data = view(content);
+        const nb::gil_scoped_release release;
+        return read_excel_bytes(data, sheet);
+      },
+      "content"_a, "sheet"_a = "", "Same as :func:`read_excel` from the content of a file.");
+  m.def("read_sqlite", &read_sqlite, "filename"_a, "query"_a = "",
+        nb::call_guard<nb::gil_scoped_release>(),
+        "Reads the result of a query on a SQLite database opened read-only, by default the "
+        "content of its only table.");
+  m.def(
+      "read_sqlite_bytes",
+      [view](const nb::bytes &content, const std::string &query) {
+        const auto data = view(content);
+        const nb::gil_scoped_release release;
+        return read_sqlite_bytes(data, query);
+      },
+      "content"_a, "query"_a = "", "Same as :func:`read_sqlite` from the content of a file.");
+  m.def("read_parquet", &read_parquet, "filename"_a, "columns"_a = std::vector<std::string>(),
+        nb::call_guard<nb::gil_scoped_release>(),
+        "Reads some columns of a Parquet file, all of them by default. Nested columns are not "
+        "supported.");
+  m.def(
+      "read_parquet_bytes",
+      [view](const nb::bytes &content, const std::vector<std::string> &columns) {
+        const auto data = view(content);
+        const nb::gil_scoped_release release;
+        return read_parquet_bytes(data, columns);
+      },
+      "content"_a, "columns"_a = std::vector<std::string>(),
+      "Same as :func:`read_parquet` from the content of a file.");
+  m.def("read_table", &read_table, "filename"_a, nb::call_guard<nb::gil_scoped_release>(),
+        "Reads a file with the reader matching its extension: .xlsx, .xlsm, .parquet, .db, "
+        ".sqlite, .sqlite3, any other file is read as CSV.");
+  m.def(
+      "read_table_bytes",
+      [view](const nb::bytes &content, const std::string &filename) {
+        const auto data = view(content);
+        const nb::gil_scoped_release release;
+        return read_table_bytes(data, filename);
+      },
+      "content"_a, "filename"_a,
+      "Same as :func:`read_table` from the content of a file, *filename* only selects the "
+      "reader.");
 
   nb::class_<Frame>(m, "Frame",
                     "Result of a view, a two dimensional table with multi-level indices.")

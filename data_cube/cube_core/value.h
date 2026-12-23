@@ -98,6 +98,17 @@ bool parse_timestamp(std::string_view text, int64_t *ns);
 std::string format_timestamp(int64_t ns);
 
 /**
+ * Parses a duration: an integer number of nanoseconds with an optional suffix
+ * ``ns``, or ``[-][D day[s] ][-+][H]H:MM[:SS[.fffffffff]]`` as written by pandas
+ * (``-1 days +23:00:00`` is minus one hour).
+ *
+ * @param text string to parse
+ * @param ns receives the number of nanoseconds
+ * @return true if the string was parsed
+ */
+bool parse_duration(std::string_view text, int64_t *ns);
+
+/**
  * Parses a number. Leading and trailing spaces are ignored.
  *
  * @param text string to parse

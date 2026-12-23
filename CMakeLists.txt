@@ -7,7 +7,7 @@ if(NOT _is_multi_config AND NOT CMAKE_BUILD_TYPE)
       "Build type (Debug, Release, RelWithDebInfo, MinSizeRel)" FORCE)
 endif()
 
-project(data_cube VERSION 0.1.1 LANGUAGES CXX)
+project(data_cube VERSION 0.1.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_CXX_STANDARD 20)
@@ -20,6 +20,9 @@ option(DATA_CUBE_PYTHON_STABLE_ABI "Build the Python extension with CPython's st
 option(DATA_CUBE_INSTALL "Install the C++ library, headers and CMake package." ON)
 option(DATA_CUBE_WERROR "Treat compiler warnings as errors." ON)
 option(DATA_CUBE_HARDENING "Enable OpenSSF compiler hardening flags." OFF)
+option(DATA_CUBE_WITH_EXCEL "Build the Excel (.xlsx) reader, with miniz." ON)
+option(DATA_CUBE_WITH_SQLITE "Build the SQLite reader, with SQLite." ON)
+option(DATA_CUBE_WITH_PARQUET "Build the Parquet reader, with miniz and zstd." ON)
 option(DATA_CUBE_BUILD_FUZZERS
     "Build the libFuzzer harnesses (fuzz/fuzz_*.cc). Requires Clang." OFF)
 
@@ -70,6 +73,52 @@ if(DATA_CUBE_BUILD_TESTS OR DATA_COMPUTE_CPU_BUILD_TESTS)
   enable_testing()
 endif()
 
+# C libraries used by the file readers.
+include(cmake/ReaderLibraries.cmake)
+if(DATA_CUBE_WITH_SQLITE)
+  set(THREADS_PREFER_PTHREAD_FLAG ON)
+  find_package(Threads REQUIRED)
+endif()
+
+# Compiles the enabled readers and the libraries they need into a target.
+function(data_cube_add_readers target)
+  set(_sources)
+  set(_definitions)
+  if(DATA_CUBE_WITH_EXCEL OR DATA_CUBE_WITH_PARQUET)
+    list(APPEND _sources "${miniz_SOURCE_DIR}/miniz.c")
+    list(APPEND _definitions MINIZ_NO_STDIO MINIZ_NO_TIME MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+    target_include_directories(${target} SYSTEM PRIVATE "${miniz_SOURCE_DIR}")
+  endif()
+  if(DATA_CUBE_WITH_EXCEL)
+    list(APPEND _definitions DATA_CUBE_WITH_EXCEL)
+  endif()
+  if(DATA_CUBE_WITH_SQLITE)
+    list(APPEND _sources "${sqlite_SOURCE_DIR}/sqlite3.c")
+    list(APPEND _definitions DATA_CUBE_WITH_SQLITE SQLITE_DQS=0 SQLITE_THREADSAFE=2
+         SQLITE_DEFAULT_MEMSTATUS=0 SQLITE_OMIT_LOAD_EXTENSION SQLITE_OMIT_SHARED_CACHE)
+    target_include_directories(${target} SYSTEM PRIVATE "${sqlite_SOURCE_DIR}")
+    target_link_libraries(${target} PRIVATE Threads::Threads)
+  endif()
+  if(DATA_CUBE_WITH_PARQUET)
+    list(APPEND _sources ${DATA_CUBE_ZSTD_SOURCES})
+    # Empty visibility macros keep the zstd symbols out of the Python extension.
+    list(APPEND _definitions DATA_CUBE_WITH_PARQUET ZSTDLIB_VISIBLE= ZSTDERRORLIB_VISIBLE=
+         ZSTD_DISABLE_ASM XXH_NAMESPACE=ZSTD_)
+    target_include_directories(${target} SYSTEM PRIVATE "${zstd_SOURCE_DIR}/lib")
+  endif()
+  target_sources(${target} PRIVATE ${_sources})
+  target_compile_definitions(${target} PRIVATE ${_definitions})
+  if(_sources)
+    if(MSVC)
+      set_source_files_properties(${_sources} PROPERTIES COMPILE_OPTIONS "/W0;/WX-;/sdl-")
+    else()
+      # Third-party code is neither linted nor checked by UBSan here.
+      set_source_files_properties(${_sources} PROPERTIES
+        COMPILE_OPTIONS "-w;-fvisibility=hidden;-fno-sanitize=undefined")
+    endif()
+  endif()
+endfunction()
+
 # C++ library.
 set(DATA_CUBE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data_cube")
 file(GLOB DATA_CUBE_CORE_HEADERS CONFIGURE_DEPENDS "${DATA_CUBE_SOURCE_DIR}/cube_core/*.h")
@@ -78,6 +127,7 @@ file(GLOB DATA_CUBE_CORE_SOURCES CONFIGURE_DEPENDS "${DATA_CUBE_SOURCE_DIR}/cube
 add_library(lib_data_cube STATIC ${DATA_CUBE_CORE_HEADERS} ${DATA_CUBE_CORE_SOURCES})
 add_library(data_cube::lib_data_cube ALIAS lib_data_cube)
 target_link_libraries(lib_data_cube PRIVATE data_compute_cpu)
+data_cube_add_readers(lib_data_cube)
 target_include_directories(lib_data_cube PUBLIC
   $<BUILD_INTERFACE:${DATA_CUBE_SOURCE_DIR}>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/data_cube>)
@@ -139,6 +189,7 @@ if(DATA_CUBE_BUILD_FUZZERS)
       "Comma-separated sanitizer list for the fuzz harnesses (in addition to 'fuzzer').")
   add_library(lib_data_cube_fuzz STATIC ${DATA_CUBE_CORE_HEADERS} ${DATA_CUBE_CORE_SOURCES})
   target_link_libraries(lib_data_cube_fuzz PRIVATE data_compute_cpu)
+  data_cube_add_readers(lib_data_cube_fuzz)
   target_include_directories(lib_data_cube_fuzz PUBLIC "${DATA_CUBE_SOURCE_DIR}")
   target_compile_features(lib_data_cube_fuzz PUBLIC cxx_std_20)
   target_compile_options(lib_data_cube_fuzz PRIVATE
@@ -146,8 +197,15 @@ if(DATA_CUBE_BUILD_FUZZERS)
   file(GLOB DATA_CUBE_FUZZ_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/fuzz_*.cc")
   foreach(fuzz_source IN LISTS DATA_CUBE_FUZZ_SOURCES)
     get_filename_component(fuzz_target "${fuzz_source}" NAME_WE)
+    if((fuzz_target STREQUAL "fuzz_read_excel" AND NOT DATA_CUBE_WITH_EXCEL) OR
+       (fuzz_target STREQUAL "fuzz_read_parquet" AND NOT DATA_CUBE_WITH_PARQUET))
+      continue()
+    endif()
     add_executable(${fuzz_target} "${fuzz_source}")
     target_link_libraries(${fuzz_target} PRIVATE lib_data_cube_fuzz)
+    target_compile_definitions(${fuzz_target} PRIVATE
+        $<TARGET_PROPERTY:lib_data_cube_fuzz,COMPILE_DEFINITIONS>)
+    target_include_directories(${fuzz_target} SYSTEM PRIVATE ${miniz_SOURCE_DIR})
     target_compile_options(${fuzz_target} PRIVATE
         "-fsanitize=fuzzer-no-link,${DATA_CUBE_FUZZER_SANITIZERS}")
     target_link_options(${fuzz_target} PRIVATE "-fsanitize=fuzzer,${DATA_CUBE_FUZZER_SANITIZERS}")
@@ -177,7 +235,11 @@ if(DATA_CUBE_BUILD_TESTS)
   add_executable(test_data_cube ${DATA_CUBE_TEST_SOURCES})
   target_link_libraries(test_data_cube PRIVATE lib_data_cube GTest::gtest_main)
   target_compile_definitions(test_data_cube PRIVATE
-      DATA_CUBE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/unittests/data")
+      DATA_CUBE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/unittests/data"
+      # The tests create workbooks and databases with the libraries of the readers.
+      $<TARGET_PROPERTY:lib_data_cube,COMPILE_DEFINITIONS>)
+  target_include_directories(test_data_cube SYSTEM PRIVATE
+      ${miniz_SOURCE_DIR} ${sqlite_SOURCE_DIR})
   gtest_discover_tests(test_data_cube DISCOVERY_TIMEOUT 120 DISCOVERY_MODE PRE_TEST)
 endif()
 
@@ -211,4 +273,8 @@ if(DATA_CUBE_INSTALL)
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/data_cube)
   install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/data_cube)
+  foreach(_library IN ITEMS miniz sqlite zstd)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/${_library}/LICENSE"
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/data_cube/${_library})
+  endforeach()
 endif()

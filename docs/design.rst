@@ -11,6 +11,7 @@ The repository follows the same organisation as
             value.h        scalars (Value), column types, timestamps
             column_block.h typed column-major blocks with missing values
             table.h        named columns, CSV reader, group by
+            readers.h      Excel, SQLite and Parquet readers
             frame.h        result of a view, multi-level indices on both axes
             data_cube.h    DataCube, ViewDef
             stats.h        breaking_last_point, mann_kendall
@@ -22,6 +23,8 @@ The repository follows the same organisation as
         python/         Python unit tests
     examples/           standalone C++ examples
     fuzz/               libFuzzer harnesses
+    cmake/              download of the libraries used by the readers (miniz, SQLite, zstd)
+    third_party/        licenses of these libraries
 
 Data model
 ++++++++++
