@@ -1,0 +1,615 @@
+/**
+ * @file read_files.cc
+ * @brief Reads many files of different formats, from directories, glob patterns and
+ * zip archives (miniz), into tables.
+ */
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "cube_core/detail/reader_helpers.h"
+#include "cube_core/readers.h"
+
+#ifdef DATA_CUBE_WITH_ZIP
+#include "miniz.h"
+#endif
+
+namespace data_cube {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+fs::path to_path(const std::string &utf8) {
+  return fs::path(std::u8string(utf8.begin(), utf8.end()));
+}
+
+std::string to_utf8(const fs::path &path) {
+  const std::u8string text = path.u8string();
+  return std::string(text.begin(), text.end());
+}
+
+std::string generic_utf8(const fs::path &path) {
+  const std::u8string text = path.generic_u8string();
+  return std::string(text.begin(), text.end());
+}
+
+std::string lower_extension(std::string_view name) {
+  const size_t dot = name.find_last_of("./\\");
+  if (dot == std::string_view::npos || name[dot] != '.')
+    return "";
+  std::string ext(name.substr(dot));
+  std::transform(ext.begin(), ext.end(), ext.begin(),
+                 [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
+  return ext;
+}
+
+bool is_zip(std::string_view name) { return lower_extension(name) == ".zip"; }
+
+bool is_excel(std::string_view name) {
+  const std::string ext = lower_extension(name);
+  return ext == ".xlsx" || ext == ".xlsm";
+}
+
+bool is_known(std::string_view name) {
+  const std::string ext = lower_extension(name);
+  return ext == ".csv" || ext == ".xlsx" || ext == ".xlsm" || ext == ".parquet" || ext == ".db" ||
+         ext == ".sqlite" || ext == ".sqlite3";
+}
+
+std::string_view base_name(std::string_view name) {
+  const size_t slash = name.find_last_of("/\\");
+  return slash == std::string_view::npos ? name : name.substr(slash + 1);
+}
+
+bool has_wildcard(std::string_view text) {
+  return text.find_first_of("*?[") != std::string_view::npos;
+}
+
+/// Matches the set ``[...]`` starting at *p* (after ``[``), returns the position after ``]``
+/// or npos if the set is not closed.
+size_t match_set(std::string_view pattern, size_t p, char c, bool *matched) {
+  const bool negate = p < pattern.size() && (pattern[p] == '!' || pattern[p] == '^');
+  if (negate)
+    ++p;
+  bool found = false;
+  bool first = true;
+  while (p < pattern.size() && (first || pattern[p] != ']')) {
+    first = false;
+    char low = pattern[p];
+    char high = low;
+    if (p + 2 < pattern.size() && pattern[p + 1] == '-' && pattern[p + 2] != ']') {
+      high = pattern[p + 2];
+      p += 2;
+    }
+    if (low <= c && c <= high)
+      found = true;
+    ++p;
+  }
+  if (p >= pattern.size())
+    return std::string_view::npos;
+  *matched = found != negate;
+  return p + 1;
+}
+
+/// Matches a name like fnmatch: ``*`` matches any sequence (``/`` included), ``?`` any
+/// character, ``[...]`` a character of a set.
+bool match(std::string_view pattern, std::string_view text) {
+  size_t p = 0, t = 0;
+  size_t star = std::string_view::npos, star_text = 0;
+  while (t < text.size()) {
+    if (p < pattern.size() && pattern[p] == '*') {
+      while (p < pattern.size() && pattern[p] == '*')
+        ++p;
+      star = p;
+      star_text = t;
+      continue;
+    }
+    if (p < pattern.size()) {
+      if (pattern[p] == '?') {
+        ++p;
+        ++t;
+        continue;
+      }
+      if (pattern[p] == '[') {
+        bool matched = false;
+        const size_t next = match_set(pattern, p + 1, text[t], &matched);
+        if (next != std::string_view::npos) {
+          if (matched) {
+            p = next;
+            ++t;
+            continue;
+          }
+        } else if (text[t] == '[') {
+          ++p;
+          ++t;
+          continue;
+        }
+      } else if (pattern[p] == text[t]) {
+        ++p;
+        ++t;
+        continue;
+      }
+    }
+    if (star == std::string_view::npos)
+      return false;
+    p = star;
+    t = ++star_text;
+  }
+  while (p < pattern.size() && pattern[p] == '*')
+    ++p;
+  return p == pattern.size();
+}
+
+bool match_any(const std::vector<std::string> &patterns, std::string_view name) {
+  return std::any_of(patterns.begin(), patterns.end(), [&](const std::string &pattern) {
+    return match(pattern, name) || match(pattern, base_name(name));
+  });
+}
+
+/// Tells if a file found in a directory or an archive is read.
+bool accept(const ReadOptions &options, std::string_view name) {
+  if (match_any(options.exclude, name))
+    return false;
+  if (is_zip(name))
+    return true;
+  return options.include.empty() ? is_known(name) : match_any(options.include, name);
+}
+
+void notify(const ReadOptions &options, const ReadProgress &progress) {
+  if (options.progress && !options.progress(progress))
+    throw ReadCancelled();
+}
+
+// ------------------------------------------------------------------ zip archives
+
+#ifdef DATA_CUBE_WITH_ZIP
+
+[[noreturn]] void fail_zip(const std::string &name, const std::string &message) {
+  throw std::invalid_argument("Unable to read the zip archive '" + name + "': " + message);
+}
+
+/// A zip archive stored in memory or read from a file on demand.
+class ZipArchive {
+public:
+  ZipArchive(std::string content, std::string name)
+      : content_(std::move(content)), name_(std::move(name)) {
+    if (!mz_zip_reader_init_mem(&zip_, content_.data(), content_.size(), 0))
+      fail_zip(name_, "this is not a zip archive.");
+  }
+
+  explicit ZipArchive(const std::string &path) : name_(path) {
+    const fs::path name = to_path(path);
+    std::error_code error;
+    file_.open(name, std::ios::binary);
+    const auto size = fs::file_size(name, error);
+    if (!file_ || error)
+      throw std::invalid_argument("Unable to open file '" + path + "'.");
+    zip_.m_pRead = &ZipArchive::read_file;
+    zip_.m_pIO_opaque = this;
+    if (!mz_zip_reader_init(&zip_, size, 0))
+      fail_zip(name_, "this is not a zip archive.");
+  }
+
+  ~ZipArchive() { mz_zip_reader_end(&zip_); }
+  ZipArchive(const ZipArchive &) = delete;
+  ZipArchive &operator=(const ZipArchive &) = delete;
+
+  /// Name and uncompressed size of the files of the archive, directories excluded.
+  std::vector<std::pair<std::string, uint64_t>> files() {
+    std::vector<std::pair<std::string, uint64_t>> res;
+    const mz_uint n = mz_zip_reader_get_num_files(&zip_);
+    for (mz_uint i = 0; i < n; ++i) {
+      mz_zip_archive_file_stat stat;
+      if (!mz_zip_reader_file_stat(&zip_, i, &stat))
+        fail_zip(name_, "entry " + std::to_string(i) + " is invalid.");
+      if (stat.m_is_directory)
+        continue;
+      const std::string entry = stat.m_filename;
+      const std::string_view base = base_name(entry);
+      // Metadata added by macOS.
+      if (entry.starts_with("__MACOSX/") || base.starts_with("._"))
+        continue;
+      res.emplace_back(entry, static_cast<uint64_t>(stat.m_uncomp_size));
+    }
+    return res;
+  }
+
+  /// Returns the content of an entry.
+  std::string extract(const std::string &entry) {
+    mz_uint32 index = 0;
+    mz_zip_archive_file_stat stat;
+    if (!mz_zip_reader_locate_file_v2(&zip_, entry.c_str(), nullptr, MZ_ZIP_FLAG_CASE_SENSITIVE,
+                                      &index))
+      fail_zip(name_, "there is no entry '" + entry + "'.");
+    if (!mz_zip_reader_file_stat(&zip_, index, &stat))
+      fail_zip(name_, "the entry '" + entry + "' is invalid.");
+    if (stat.m_is_encrypted)
+      fail_zip(name_, "the entry '" + entry + "' is encrypted.");
+    // Deflate never expands more than 1032 times: checked before the allocation.
+    if (stat.m_uncomp_size / 1032 > stat.m_comp_size + 1)
+      fail_zip(name_, "the entry '" + entry + "' has an invalid size.");
+    std::string res(static_cast<size_t>(stat.m_uncomp_size), '\0');
+    if (!mz_zip_reader_extract_to_mem(&zip_, index, res.data(), res.size(), 0))
+      fail_zip(name_, "the entry '" + entry + "' cannot be extracted: " +
+                          mz_zip_get_error_string(mz_zip_get_last_error(&zip_)) + ".");
+    return res;
+  }
+
+private:
+  static size_t read_file(void *opaque, mz_uint64 offset, void *buffer, size_t n) {
+    auto *self = static_cast<ZipArchive *>(opaque);
+    self->file_.clear();
+    self->file_.seekg(static_cast<std::streamoff>(offset));
+    self->file_.read(static_cast<char *>(buffer), static_cast<std::streamsize>(n));
+    return static_cast<size_t>(self->file_.gcount());
+  }
+
+  std::string content_;
+  std::string name_;
+  std::ifstream file_;
+  mz_zip_archive zip_{};
+};
+
+#else
+
+[[noreturn]] void no_zip() {
+  throw std::invalid_argument("data-cube was built without the zip reader, "
+                              "see option DATA_CUBE_WITH_ZIP.");
+}
+
+class ZipArchive {
+public:
+  ZipArchive(std::string, std::string) { no_zip(); }
+  explicit ZipArchive(const std::string &) { no_zip(); }
+  std::vector<std::pair<std::string, uint64_t>> files() { no_zip(); }
+  std::string extract(const std::string &) { no_zip(); }
+};
+
+#endif
+
+// ------------------------------------------------------------------- enumeration
+
+class Enumerator {
+public:
+  explicit Enumerator(const ReadOptions &options) : options_(options) {}
+
+  std::vector<FileSource> run(const std::vector<std::string> &paths) {
+    for (const auto &path : paths) {
+      std::error_code error;
+      if (fs::exists(to_path(path), error))
+        add_named(path);
+      else if (has_wildcard(path))
+        expand_glob(path);
+      else
+        throw std::invalid_argument("Unable to find '" + path + "'.");
+    }
+    // A file may be found twice, by two patterns for example.
+    std::vector<FileSource> res;
+    std::unordered_set<std::string> seen;
+    for (auto &source : sources_) {
+      if (seen.insert(source.name()).second)
+        res.push_back(std::move(source));
+    }
+    return res;
+  }
+
+private:
+  void add(FileSource source) {
+    sources_.push_back(std::move(source));
+    ReadProgress progress;
+    progress.step = ReadStep::Enumerate;
+    progress.index = sources_.size();
+    progress.path = sources_.back().path;
+    progress.entry = sources_.back().entry();
+    notify(options_, progress);
+  }
+
+  /// Adds a path named by the user or matching a pattern, any extension is accepted.
+  void add_named(const std::string &path) {
+    std::error_code error;
+    if (fs::is_directory(to_path(path), error)) {
+      add_directory(path);
+      return;
+    }
+    if (match_any(options_.exclude, path))
+      return;
+    if (!is_zip(path) && !options_.include.empty() && !match_any(options_.include, path))
+      return;
+    add_file(path);
+  }
+
+  /// Adds a file or the content of an archive without filtering it.
+  void add_file(const std::string &path) {
+    if (is_zip(path)) {
+      ZipArchive archive(path);
+      add_archive(archive, path, {});
+      return;
+    }
+    FileSource source;
+    source.path = path;
+    std::error_code error;
+    const auto size = fs::file_size(to_path(path), error);
+    source.size = error ? 0 : static_cast<uint64_t>(size);
+    add(std::move(source));
+  }
+
+  void add_directory(const std::string &path) {
+    const fs::path directory = to_path(path);
+    std::vector<std::pair<std::string, std::string>> files;
+    std::error_code error;
+    for (auto it = fs::recursive_directory_iterator(directory, error);
+         !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
+      const std::string relative = generic_utf8(it->path().lexically_relative(directory));
+      std::error_code status;
+      if (base_name(relative).starts_with(".")) {
+        if (it->is_directory(status))
+          it.disable_recursion_pending();
+        continue;
+      }
+      if (it->is_regular_file(status) && accept(options_, relative))
+        files.emplace_back(relative, to_utf8(it->path()));
+    }
+    if (error)
+      throw std::invalid_argument("Unable to list the directory '" + path +
+                                  "': " + error.message() + ".");
+    std::sort(files.begin(), files.end());
+    for (const auto &file : files)
+      add_file(file.second);
+  }
+
+  void add_archive(ZipArchive &archive, const std::string &path,
+                   const std::vector<std::string> &parents) {
+    for (const auto &[entry, size] : archive.files()) {
+      if (!accept(options_, entry))
+        continue;
+      std::vector<std::string> entries = parents;
+      entries.push_back(entry);
+      if (is_zip(entry)) {
+        FileSource container{path, entries, size};
+        ZipArchive nested(archive.extract(entry), container.name());
+        add_archive(nested, path, entries);
+        continue;
+      }
+      add(FileSource{path, std::move(entries), size});
+    }
+  }
+
+  /// Expands a pattern, ``**`` is any number of directories.
+  void expand_glob(const std::string &pattern) {
+    const fs::path path = to_path(pattern);
+    fs::path root = path.root_path();
+    std::vector<std::string> parts;
+    for (const auto &part : path.relative_path())
+      parts.push_back(to_utf8(part));
+    // The beginning of the pattern without wildcards.
+    size_t first = 0;
+    while (first < parts.size() && !has_wildcard(parts[first])) {
+      root /= to_path(parts[first]);
+      ++first;
+    }
+    std::vector<fs::path> found;
+    walk(root.empty() ? fs::path(".") : root, root.empty(), parts, first, &found);
+    std::sort(found.begin(), found.end());
+    found.erase(std::unique(found.begin(), found.end()), found.end());
+    for (const auto &file : found)
+      add_named(to_utf8(file));
+  }
+
+  void walk(const fs::path &directory, bool relative, const std::vector<std::string> &parts,
+            size_t index, std::vector<fs::path> *found) {
+    std::error_code error;
+    if (index == parts.size()) {
+      if (fs::exists(directory, error))
+        found->push_back(directory);
+      return;
+    }
+    const std::string &part = parts[index];
+    if (part == "**") {
+      walk(directory, relative, parts, index + 1, found);
+      for (auto it = fs::directory_iterator(directory, error);
+           !error && it != fs::directory_iterator(); it.increment(error)) {
+        const std::string name = to_utf8(it->path().filename());
+        std::error_code status;
+        if (!name.starts_with(".") && it->is_directory(status))
+          walk(child(directory, relative, it->path()), false, parts, index, found);
+      }
+      return;
+    }
+    if (!has_wildcard(part)) {
+      walk(child(directory, relative, to_path(part)), false, parts, index + 1, found);
+      return;
+    }
+    for (auto it = fs::directory_iterator(directory, error);
+         !error && it != fs::directory_iterator(); it.increment(error)) {
+      const std::string name = to_utf8(it->path().filename());
+      if (name.starts_with(".") && !part.starts_with("."))
+        continue;
+      if (match(part, name))
+        walk(child(directory, relative, it->path().filename()), false, parts, index + 1, found);
+    }
+  }
+
+  /// Keeps paths relative when the pattern is relative.
+  static fs::path child(const fs::path &directory, bool relative, const fs::path &name) {
+    return relative ? name.filename() : directory / name.filename();
+  }
+
+  const ReadOptions &options_;
+  std::vector<FileSource> sources_;
+};
+
+// ----------------------------------------------------------------------- reading
+
+/// Loads the content of the sources, keeps the archives of the previous one open.
+class Loader {
+public:
+  std::string load(const FileSource &source) {
+    if (source.entries.empty())
+      return detail::read_file(source.path);
+    if (levels_.empty() || path_ != source.path) {
+      levels_.clear();
+      path_ = source.path;
+      levels_.push_back({"", std::make_unique<ZipArchive>(source.path)});
+    }
+    // levels_[k] is the archive found at source.entries[k - 1].
+    size_t k = 1;
+    while (k < levels_.size() && k < source.entries.size() &&
+           levels_[k].entry == source.entries[k - 1])
+      ++k;
+    levels_.resize(k);
+    for (; k < source.entries.size(); ++k) {
+      const std::string &entry = source.entries[k - 1];
+      levels_.push_back({entry, std::make_unique<ZipArchive>(levels_.back().archive->extract(entry),
+                                                             source.path + "/" + entry)});
+    }
+    return levels_.back().archive->extract(source.entries.back());
+  }
+
+private:
+  struct Level {
+    std::string entry;
+    std::unique_ptr<ZipArchive> archive;
+  };
+  std::string path_;
+  std::vector<Level> levels_;
+};
+
+ColumnBlock constant(const std::string &value, size_t n) {
+  return value.empty() ? ColumnBlock(ColumnType::String, n) : ColumnBlock::full(n, value);
+}
+
+void add_provenance(Table *table, const ReadOptions &options, const FileSource &source,
+                    const std::string &sheet) {
+  const size_t n = table->num_rows();
+  if (!options.source_column.empty())
+    table->add_column(options.source_column, constant(source.name(), n));
+  if (!options.file_column.empty())
+    table->add_column(options.file_column, constant(source.path, n));
+  if (!options.entry_column.empty())
+    table->add_column(options.entry_column, constant(source.entry(), n));
+  if (!options.sheet_column.empty())
+    table->add_column(options.sheet_column, constant(sheet, n));
+}
+
+Table read_content(std::string_view content, const std::string &name, const ReadOptions &options,
+                   const std::string &sheet) {
+  if (is_excel(name))
+    return read_excel_bytes(content, sheet);
+  const std::string ext = lower_extension(name);
+  if (ext == ".db" || ext == ".sqlite" || ext == ".sqlite3" || ext == ".parquet")
+    return read_table_bytes(content, name);
+  return read_csv_string(std::string(content), options.csv);
+}
+
+} // namespace
+
+std::string FileSource::entry() const {
+  std::string res;
+  for (const auto &e : entries)
+    res += (res.empty() ? "" : "/") + e;
+  return res;
+}
+
+std::string FileSource::name() const { return entries.empty() ? path : path + "/" + entry(); }
+
+std::vector<FileSource> enumerate_files(const std::vector<std::string> &paths,
+                                        const ReadOptions &options) {
+  return Enumerator(options).run(paths);
+}
+
+std::vector<Table> read_tables(const std::vector<std::string> &paths, const ReadOptions &options) {
+  const std::vector<FileSource> sources = enumerate_files(paths, options);
+  if (sources.empty()) {
+    std::string names;
+    for (const auto &path : paths)
+      names += (names.empty() ? "'" : ", '") + path + "'";
+    throw std::invalid_argument("No file was found in " + (names.empty() ? "[]" : names) + ".");
+  }
+  ReadProgress progress;
+  progress.step = ReadStep::Read;
+  progress.total = sources.size();
+  for (const auto &source : sources)
+    progress.total_bytes += source.size;
+
+  std::vector<Table> tables;
+  Loader loader;
+  for (const auto &source : sources) {
+    const std::string name = source.name();
+    progress.path = source.path;
+    progress.entry = source.entry();
+    progress.sheet.clear();
+    try {
+      const std::string content = loader.load(source);
+      std::vector<std::string> sheets{""};
+      if (is_excel(name)) {
+        const std::vector<std::string> names = excel_sheets_bytes(content);
+        if (options.all_sheets)
+          sheets = names;
+        else
+          sheets[0] = options.sheet.empty() && !names.empty() ? names[0] : options.sheet;
+      }
+      for (size_t i = 0; i < sheets.size(); ++i) {
+        tables.push_back(read_content(content, name, options, sheets[i]));
+        add_provenance(&tables.back(), options, source, sheets[i]);
+        progress.sheet = sheets[i];
+        if (i + 1 < sheets.size())
+          notify(options, progress);
+      }
+    } catch (const std::invalid_argument &e) {
+      throw std::invalid_argument("Unable to read '" + name + "': " + e.what());
+    }
+    ++progress.index;
+    progress.bytes += source.size;
+    notify(options, progress);
+  }
+  return tables;
+}
+
+Table concat_tables(const std::vector<Table> &tables, const ProgressCallback &progress) {
+  if (!progress)
+    return Table::concat(tables);
+  std::vector<std::string> names;
+  std::unordered_set<std::string> seen;
+  for (const auto &t : tables) {
+    for (const auto &n : t.names()) {
+      if (seen.insert(n).second)
+        names.push_back(n);
+    }
+  }
+  if (names.empty())
+    return Table::concat(tables);
+  // Same algorithm as Table::concat, one column at a time.
+  Table res;
+  ReadProgress p;
+  p.step = ReadStep::Concat;
+  p.total = names.size();
+  for (const auto &n : names) {
+    const auto first = std::find_if(tables.begin(), tables.end(),
+                                    [&n](const Table &t) { return t.has_column(n); });
+    ColumnBlock c(first->column(n).type(), 0);
+    for (const auto &t : tables)
+      c.append(t.has_column(n) ? t.column(n) : ColumnBlock(c.type(), t.num_rows()));
+    res.add_column(n, std::move(c));
+    p.index = res.num_columns();
+    if (!progress(p))
+      throw ReadCancelled();
+  }
+  return res;
+}
+
+Table read_files(const std::vector<std::string> &paths, const ReadOptions &options) {
+  std::vector<Table> tables = read_tables(paths, options);
+  if (tables.size() == 1)
+    return std::move(tables[0]);
+  return concat_tables(tables, options.progress);
+}
+
+} // namespace data_cube

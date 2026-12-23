@@ -69,6 +69,70 @@ ViewDef::MultiAggregation wrap_multi(nb::callable f) {
   };
 }
 
+std::string to_path(nb::handle path) {
+  if (nb::isinstance<nb::str>(path))
+    return nb::cast<std::string>(path);
+  if (nb::hasattr(path, "__fspath__")) {
+    nb::object res = path.attr("__fspath__")();
+    if (nb::isinstance<nb::str>(res))
+      return nb::cast<std::string>(res);
+  }
+  throw nb::type_error("A path must be a string or an os.PathLike returning a string.");
+}
+
+/// Accepts a path or a sequence of paths.
+std::vector<std::string> to_paths(nb::handle paths) {
+  if (nb::isinstance<nb::str>(paths) || nb::hasattr(paths, "__fspath__"))
+    return {to_path(paths)};
+  std::vector<std::string> res;
+  for (nb::handle path : paths)
+    res.push_back(to_path(path));
+  return res;
+}
+
+/// The callback may be called and destroyed without the GIL, None or a true value
+/// continues, a false value cancels.
+ProgressCallback wrap_progress(const nb::object &f) {
+  if (f.is_none())
+    return {};
+  std::shared_ptr<nb::object> holder(new nb::object(f), [](nb::object *p) {
+    const nb::gil_scoped_acquire acquire;
+    delete p;
+  });
+  return [holder](const ReadProgress &progress) -> bool {
+    const nb::gil_scoped_acquire acquire;
+    nb::object res = (*holder)(progress);
+    if (res.is_none())
+      return true;
+    const int truth = PyObject_IsTrue(res.ptr());
+    if (truth < 0)
+      throw nb::python_error();
+    return truth != 0;
+  };
+}
+
+ReadOptions
+make_read_options(char separator, std::optional<char> quote, const std::string &encoding,
+                  const std::map<std::string, ColumnType> &column_types,
+                  const std::vector<std::string> &date_columns, const std::string &sheet,
+                  bool all_sheets, const std::vector<std::string> &include,
+                  const std::vector<std::string> &exclude, const std::string &source_column,
+                  const std::string &file_column, const std::string &entry_column,
+                  const std::string &sheet_column, const nb::object &progress) {
+  ReadOptions options;
+  options.csv = CsvOptions{separator, quote.value_or('\0'), encoding, column_types, date_columns};
+  options.sheet = sheet;
+  options.all_sheets = all_sheets;
+  options.include = include;
+  options.exclude = exclude;
+  options.source_column = source_column;
+  options.file_column = file_column;
+  options.entry_column = entry_column;
+  options.sheet_column = sheet_column;
+  options.progress = wrap_progress(progress);
+  return options;
+}
+
 nb::list block_to_list(const ColumnBlock &c) {
   nb::list res;
   for (size_t column = 0; column < c.num_columns(); ++column)
@@ -450,6 +514,142 @@ NB_MODULE(_cubepy, m) {
       "content"_a, "filename"_a,
       "Same as :func:`read_table` from the content of a file, *filename* only selects the "
       "reader.");
+  m.def(
+      "excel_sheets", [](nb::handle path) { return excel_sheets(to_path(path)); }, "filename"_a,
+      "Returns the names of the worksheets of an Excel workbook, in order.");
+  m.def(
+      "excel_sheets_bytes",
+      [view](const nb::bytes &content) {
+        const auto data = view(content);
+        const nb::gil_scoped_release release;
+        return excel_sheets_bytes(data);
+      },
+      "content"_a, "Same as :func:`excel_sheets` from the content of a file.");
+
+  nb::exception<ReadCancelled>(m, "ReadCancelled", PyExc_RuntimeError);
+  nb::enum_<ReadStep>(m, "ReadStep", "Step reported to the progress callback of read_files.")
+      .value("Enumerate", ReadStep::Enumerate, "a file was found, the total is not known yet")
+      .value("Read", ReadStep::Read, "a file, a zip entry or a sheet was read")
+      .value("Concat", ReadStep::Concat, "a column of the result was concatenated");
+  nb::class_<ReadProgress>(m, "ReadProgress", "Progress given to the callback of read_files.")
+      .def_ro("step", &ReadProgress::step, "Current step.")
+      .def_ro("index", &ReadProgress::index,
+              "Number of items processed in this step: files found, files read or columns "
+              "concatenated.")
+      .def_ro("total", &ReadProgress::total, "Number of items of this step, 0 if unknown.")
+      .def_ro("path", &ReadProgress::path, "File on disk.")
+      .def_ro("entry", &ReadProgress::entry, "Entry inside a zip archive, empty otherwise.")
+      .def_ro("sheet", &ReadProgress::sheet, "Sheet of a workbook, empty otherwise.")
+      .def_ro("bytes", &ReadProgress::bytes, "Uncompressed bytes read so far.")
+      .def_ro("total_bytes", &ReadProgress::total_bytes,
+              "Uncompressed bytes of all files, 0 if unknown.")
+      .def("__repr__", [](const ReadProgress &p) {
+        static const char *steps[] = {"Enumerate", "Read", "Concat"};
+        return std::string("ReadProgress(step=") + steps[static_cast<int>(p.step)] +
+               ", index=" + std::to_string(p.index) + ", total=" + std::to_string(p.total) +
+               ", path='" + p.path + "', entry='" + p.entry + "', sheet='" + p.sheet +
+               "', bytes=" + std::to_string(p.bytes) +
+               ", total_bytes=" + std::to_string(p.total_bytes) + ")";
+      });
+  nb::class_<FileSource>(m, "FileSource", "A file on disk or an entry of a zip archive.")
+      .def_ro("path", &FileSource::path, "File on disk.")
+      .def_ro("entries", &FileSource::entries,
+              "Entries of nested zip archives leading to the file, empty for a file on disk.")
+      .def_ro("size", &FileSource::size, "Uncompressed size in bytes.")
+      .def_prop_ro("name", &FileSource::name, "``path/entry1/entry2...``")
+      .def_prop_ro("entry", &FileSource::entry, "The entries joined with ``/``.")
+      .def("__repr__", [](const FileSource &f) { return "FileSource('" + f.name() + "')"; });
+
+  m.def(
+      "enumerate_files",
+      [](nb::handle paths, const std::vector<std::string> &include,
+         const std::vector<std::string> &exclude, const nb::object &progress) {
+        ReadOptions options;
+        options.include = include;
+        options.exclude = exclude;
+        options.progress = wrap_progress(progress);
+        const auto names = to_paths(paths);
+        const nb::gil_scoped_release release;
+        return enumerate_files(names, options);
+      },
+      "paths"_a, "include"_a = std::vector<std::string>(), "exclude"_a = std::vector<std::string>(),
+      "progress"_a = nb::none(),
+      "Lists the files :func:`read_files` reads. *paths* is a path or a list of files, "
+      "directories (explored recursively), glob patterns (``*``, ``?``, ``[...]``, ``**``) "
+      "or zip archives (nested ones included). Files found in directories and archives are "
+      "kept if their extension is .csv, .xlsx, .xlsm, .parquet, .db, .sqlite or .sqlite3, "
+      "or if they match a pattern of *include*, and none of *exclude*. A pattern matches the "
+      "name in the directory or the archive or the base name.");
+
+#define DATA_CUBE_READ_OPTIONS_ARGS                                                                \
+  "paths"_a, "separator"_a = ',', "quote"_a.none() = '"', "encoding"_a = "utf-8",                  \
+             "column_types"_a = std::map<std::string, ColumnType>(),                               \
+             "date_columns"_a = std::vector<std::string>(), "sheet"_a = "",                        \
+             "all_sheets"_a = false, "include"_a = std::vector<std::string>(),                     \
+             "exclude"_a = std::vector<std::string>(), "source_column"_a = "",                     \
+             "file_column"_a = "", "entry_column"_a = "", "sheet_column"_a = "",                   \
+             "progress"_a = nb::none()
+#define DATA_CUBE_READ_OPTIONS_DOC                                                                 \
+  "*paths* and *include*, *exclude*: see :func:`enumerate_files`. *separator*, *quote*, "          \
+  "*encoding*, *column_types*, *date_columns*: see :func:`read_csv`. *sheet* is the sheet "        \
+  "read in every workbook (the first one by default), *all_sheets* reads all of them. "            \
+  "*source_column*, *file_column*, *entry_column*, *sheet_column* name the string columns "        \
+  "added to every table if not empty: the full name ``path/entry``, the file on disk, the "        \
+  "entry inside the zip archive, the sheet. *progress* is called with a "                          \
+  ":class:`ReadProgress` after every file found (step Enumerate), file or sheet read (step "       \
+  "Read), column concatenated (step Concat), it cancels the operation by returning False, "        \
+  "which raises :class:`ReadCancelled`."
+  m.def(
+      "read_tables",
+      [](nb::handle paths, char separator, std::optional<char> quote, const std::string &encoding,
+         const std::map<std::string, ColumnType> &column_types,
+         const std::vector<std::string> &date_columns, const std::string &sheet, bool all_sheets,
+         const std::vector<std::string> &include, const std::vector<std::string> &exclude,
+         const std::string &source_column, const std::string &file_column,
+         const std::string &entry_column, const std::string &sheet_column,
+         const nb::object &progress) {
+        const ReadOptions options = make_read_options(
+            separator, quote, encoding, column_types, date_columns, sheet, all_sheets, include,
+            exclude, source_column, file_column, entry_column, sheet_column, progress);
+        const auto names = to_paths(paths);
+        const nb::gil_scoped_release release;
+        return read_tables(names, options);
+      },
+      DATA_CUBE_READ_OPTIONS_ARGS,
+      "Reads files of different formats (csv, xlsx, parquet, sqlite, zip archives of them), "
+      "returns one table per file or sheet. " DATA_CUBE_READ_OPTIONS_DOC);
+  m.def(
+      "read_files",
+      [](nb::handle paths, char separator, std::optional<char> quote, const std::string &encoding,
+         const std::map<std::string, ColumnType> &column_types,
+         const std::vector<std::string> &date_columns, const std::string &sheet, bool all_sheets,
+         const std::vector<std::string> &include, const std::vector<std::string> &exclude,
+         const std::string &source_column, const std::string &file_column,
+         const std::string &entry_column, const std::string &sheet_column,
+         const nb::object &progress) {
+        const ReadOptions options = make_read_options(
+            separator, quote, encoding, column_types, date_columns, sheet, all_sheets, include,
+            exclude, source_column, file_column, entry_column, sheet_column, progress);
+        const auto names = to_paths(paths);
+        const nb::gil_scoped_release release;
+        return read_files(names, options);
+      },
+      DATA_CUBE_READ_OPTIONS_ARGS,
+      "Reads files like :func:`read_tables` and concatenates the tables like "
+      ":func:`concat_tables`. " DATA_CUBE_READ_OPTIONS_DOC);
+#undef DATA_CUBE_READ_OPTIONS_ARGS
+#undef DATA_CUBE_READ_OPTIONS_DOC
+  m.def(
+      "concat_tables",
+      [](const std::vector<Table> &tables, const nb::object &progress) {
+        const ProgressCallback callback = wrap_progress(progress);
+        const nb::gil_scoped_release release;
+        return concat_tables(tables, callback);
+      },
+      "tables"_a, "progress"_a = nb::none(),
+      "Concatenates tables, the union of their columns, missing columns are filled with "
+      "missing values, types are converted into a common type. *progress* is called after "
+      "every column like in :func:`read_files`.");
 
   nb::class_<Frame>(m, "Frame",
                     "Result of a view, a two dimensional table with multi-level indices.")
