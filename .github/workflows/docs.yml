@@ -1209,8 +1209,11 @@ jobs:
         run: |
           npm ci --prefix unittests/browser
           npm ci --prefix vscode
+          npm ci --prefix examples/viewer_app
           npm exec --prefix unittests/browser -- playwright install --with-deps --only-shell chromium
           npm run compile --prefix vscode
+          npm run bundle --prefix vscode
+          npm run build --prefix examples/viewer_app
           node unittests/browser/screenshots.cjs
       - name: Build documentation
         env:

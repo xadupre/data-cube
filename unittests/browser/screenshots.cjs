@@ -1,6 +1,8 @@
 // Generates the pictures of docs/viewer.rst from the demo snapshot, so that they stay in sync
 // with the viewer. Usage (after `npm run compile` in vscode/):
 //   node screenshots.cjs [output-directory]     default: docs/_static/viewer
+// The picture of examples/viewer_app needs `npm run bundle` in vscode/ and `npm run build` in
+// examples/viewer_app.
 const { mkdirSync, readFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { join, resolve } = require("node:path");
@@ -92,6 +94,20 @@ async function main() {
         // The addon answers asynchronously: the picture must show the reduced table.
         await expect(page.locator("tbody tr").first().locator("td")).toHaveText(["48", "460"]);
         await page.screenshot({ path: join(out, "vscode.png") });
+
+        // The example application (examples/viewer_app), reducing on its server.
+        const { start } = require("../../examples/viewer_app/dist/server.js");
+        const app = await start(join(repo, "docs", "viewer-demo.cube.json"));
+        try {
+            page = await browser.newPage({ viewport: { width: 760, height: 460 } });
+            await page.goto(`http://127.0.0.1:${app.address().port}/`);
+            await page.locator("tbody td").first().waitFor();
+            await page.locator('th.dimension:text-is("date")').dragTo(page.getByRole("group", { name: "Reduction" }));
+            await expect(page.locator("tbody tr").first().locator("td")).toHaveText(["48", "460"]);
+            await page.screenshot({ path: join(out, "app.png") });
+        } finally {
+            await new Promise(resolve => app.close(resolve));
+        }
     } finally {
         await browser.close();
         server.close();

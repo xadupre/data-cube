@@ -125,7 +125,8 @@ editor. Open your own exports the same way: use ``viewer.to_json()`` and a
 
 The pictures of this page are generated from ``docs/viewer-demo.cube.json``
 by ``node unittests/browser/screenshots.cjs`` (after ``npm ci`` in
-``unittests/browser`` and ``npm run compile`` in ``vscode``), so that they stay
+``unittests/browser`` and ``examples/viewer_app``, ``npm run compile`` and
+``npm run bundle`` in ``vscode``, and ``npm run build`` in ``examples/viewer_app``), so that they stay
 in sync with the viewer.
 
 How it works
@@ -185,6 +186,9 @@ one ``.cube.json`` snapshot, mounts the viewer in its own page and provides a
 .. literalinclude:: ../examples/viewer_app/src/page.ts
     :language: typescript
     :caption: examples/viewer_app/src/page.ts
+
+.. image:: _static/viewer/app.png
+    :alt: The example application, with the first dimension reduced by the server.
 
 ``npm test`` there builds and tests it; the CI also runs it in Chromium.
 
