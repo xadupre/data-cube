@@ -104,6 +104,7 @@ struct ReadProgress {
   /// Current step.
   ReadStep step = ReadStep::Enumerate;
   /// Number of items processed in this step: files found, files read or columns concatenated.
+  /// A nested archive is notified before it is opened, *index* is then unchanged.
   size_t index = 0;
   /// Number of items of this step, 0 while files are enumerated.
   size_t total = 0;

@@ -891,6 +891,10 @@ class TestDataCube(ExtTestCase):
         steps = [e[0] for e in events]
         self.assertEqual([ReadStep.Enumerate] * 5 + [ReadStep.Read] * 4, steps[:9])
         self.assertEqual([ReadStep.Concat] * table.num_columns, steps[9:])
+        # inner.zip is notified before it is opened, index is unchanged.
+        enums = [e[2] for e in events if e[0] == ReadStep.Enumerate]
+        self.assertEqual([1, 2, 3, 3, 4], [p.index for p in enums])
+        self.assertEqual("inner.zip", enums[3].entry)
         reads = [e[2] for e in events if e[0] == ReadStep.Read]
         self.assertEqual([1, 2, 3, 4], [p.index for p in reads])
         self.assertEqual({4}, {p.total for p in reads})
