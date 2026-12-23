@@ -284,6 +284,8 @@ Table Table::concat(const std::vector<Table> &tables) {
       if (seen.insert(n).second) {
         names.push_back(n);
         types[n] = t.column(i).type();
+      } else {
+        types[n] = ColumnBlock::concat_type(types[n], t.column(i).type());
       }
     }
   }
@@ -291,10 +293,14 @@ Table Table::concat(const std::vector<Table> &tables) {
   for (const auto &n : names) {
     ColumnBlock c(types[n], 0);
     for (const auto &t : tables) {
-      if (t.has_column(n))
-        c.append(t.column(n));
-      else
+      if (t.has_column(n)) {
+        ColumnBlock part = t.column(n);
+        if (part.type() != c.type())
+          part = part.cast(c.type());
+        c.append(part);
+      } else {
         c.append(ColumnBlock(c.type(), t.num_rows()));
+      }
     }
     res.add_column(n, std::move(c));
   }

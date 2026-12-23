@@ -179,6 +179,28 @@ TEST(ReadFiles, ProgressAndCancel) {
   EXPECT_EQ(concat_tables(tables).num_columns(), 3u);
 }
 
+TEST(ReadFiles, ConcatIncompatibleTemporalTypes) {
+  constexpr int64_t timestamp = 1'735'689'600'000'000'000;
+  Table temporal;
+  temporal.add_column("value", ColumnBlock::from_timestamps({timestamp}));
+  Table integer;
+  integer.add_column("value", ColumnBlock::from_int64({42}));
+  const std::string timestamp_string = value_to_string(Timestamp{timestamp});
+
+  for (const std::vector<Table> &tables :
+       {std::vector<Table>{temporal, integer}, std::vector<Table>{integer, temporal}}) {
+    for (const Table &combined :
+         {Table::concat(tables),
+          concat_tables(tables, [](const ReadProgress &) { return true; })}) {
+      EXPECT_EQ(ColumnType::String, combined.column("value").type());
+      const auto expected = tables.front().column("value").type() == ColumnType::DateTime
+                                ? std::vector<std::string>{timestamp_string, "42"}
+                                : std::vector<std::string>{"42", timestamp_string};
+      EXPECT_EQ(column_strings(combined, "value"), expected);
+    }
+  }
+}
+
 #ifdef DATA_CUBE_WITH_ZIP
 
 namespace {

@@ -677,6 +677,13 @@ ColumnType ColumnBlock::common_type(ColumnType a, ColumnType b) {
   return ColumnType::Object;
 }
 
+ColumnType ColumnBlock::concat_type(ColumnType a, ColumnType b) {
+  if (a == b)
+    return a;
+  const ColumnType common = common_type(a, b);
+  return common == ColumnType::Object ? ColumnType::String : common;
+}
+
 void ColumnBlock::promote_for(const Value &value) {
   if (data_cube::is_null(value) || type_ == ColumnType::Object ||
       (uses_numeric_bytes() && is_number(value) &&

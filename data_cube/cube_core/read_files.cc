@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -683,10 +684,16 @@ Table concat_tables(const std::vector<Table> &tables, const ProgressCallback &pr
     return Table::concat(tables);
   std::vector<std::string> names;
   std::unordered_set<std::string> seen;
+  std::unordered_map<std::string, ColumnType> types;
   for (const auto &t : tables) {
-    for (const auto &n : t.names()) {
-      if (seen.insert(n).second)
+    for (size_t i = 0; i < t.num_columns(); ++i) {
+      const auto &n = t.names()[i];
+      if (seen.insert(n).second) {
         names.push_back(n);
+        types[n] = t.column(i).type();
+      } else {
+        types[n] = ColumnBlock::concat_type(types[n], t.column(i).type());
+      }
     }
   }
   if (names.empty())
@@ -697,11 +704,17 @@ Table concat_tables(const std::vector<Table> &tables, const ProgressCallback &pr
   p.step = ReadStep::Concat;
   p.total = names.size();
   for (const auto &n : names) {
-    const auto first = std::find_if(tables.begin(), tables.end(),
-                                    [&n](const Table &t) { return t.has_column(n); });
-    ColumnBlock c(first->column(n).type(), 0);
-    for (const auto &t : tables)
-      c.append(t.has_column(n) ? t.column(n) : ColumnBlock(c.type(), t.num_rows()));
+    ColumnBlock c(types[n], 0);
+    for (const auto &t : tables) {
+      if (t.has_column(n)) {
+        ColumnBlock part = t.column(n);
+        if (part.type() != c.type())
+          part = part.cast(c.type());
+        c.append(part);
+      } else {
+        c.append(ColumnBlock(c.type(), t.num_rows()));
+      }
+    }
     res.add_column(n, std::move(c));
     p.index = res.num_columns();
     if (!progress(p))
