@@ -838,6 +838,51 @@ class TestDataCube(ExtTestCase):
         self.assertEqual(5, cube.shape[0])
         self.clean_dump()
 
+    def test_read_files_sqlite_wal(self):
+        name = self.get_dump_file("test_read_files_sqlite_wal.db")
+        if os.path.exists(name):
+            os.remove(name)
+        con = sqlite3.connect(name)
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("PRAGMA wal_autocheckpoint=0")
+            con.execute("CREATE TABLE logs (x INTEGER)")
+            con.execute("INSERT INTO logs VALUES (1)")
+            con.commit()
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            con.execute("INSERT INTO logs VALUES (2)")
+            con.commit()
+            # The second row is only in the WAL file.
+            self.assertEqual([1, 2], table_to_dataframe(read_files(name))["x"].tolist())
+        finally:
+            con.close()
+        self.clean_dump()
+
+    def test_from_files_fill_missing(self):
+        a = self.get_dump_file("test_from_files_fill_missing_a.csv")
+        b = self.get_dump_file("test_from_files_fill_missing_b.csv")
+        with open(a, "w") as f:
+            f.write("date,model_name,time_run,version\n2025-01-01,A,1,v1\n")
+        with open(b, "w") as f:
+            f.write("date,model_name,time_run\n2025-01-02,B,2\n")
+        for cube in [
+            DataCube.from_files(
+                [a, b],
+                keys=["model_name", "version"],
+                values=["time_run"],
+                fill_missing=[("version", "v0")],
+            ),
+            DataCube(
+                [a, b],
+                keys=["model_name", "version"],
+                values=["time_run"],
+                fill_missing=[("version", "v0")],
+            ),
+        ]:
+            data = cube.load().data.sort_values("model_name")
+            self.assertEqual(["v1", "v0"], data["version"].tolist())
+        self.clean_dump()
+
     def test_read_files_progress(self):
         names = self.mixed_files("test_read_files_progress")
         paths = [names["csv"], names["xlsx"], names["zip"]]

@@ -82,8 +82,10 @@ TEST(ReadFiles, Directory) {
   EXPECT_EQ(names_of(enumerate_files({folder.path("**/*.csv")})), std::vector<std::string>({a, b}));
   // An explicit file is read whatever its extension.
   EXPECT_EQ(names_of(enumerate_files({folder.path("sub/readme.txt")})).size(), 1u);
-  // Duplicates are removed.
+  // Duplicates are removed, whatever the spelling of the path.
   EXPECT_EQ(names_of(enumerate_files({a, folder.path("*.csv"), a})).size(), 1u);
+  EXPECT_EQ(names_of(enumerate_files({a, folder.path("sub/../a.csv"), folder.path("./*.csv")})),
+            std::vector<std::string>({a}));
 
   ReadOptions options;
   options.exclude = {"b.*"};
@@ -107,6 +109,17 @@ TEST(ReadFiles, Directory) {
   EXPECT_EQ(table.column("entry").type(), ColumnType::String);
   EXPECT_EQ(table.column("entry").null_count(), 2u);
   EXPECT_EQ(table.column("sheet").null_count(), 2u);
+}
+
+TEST(ReadFiles, SymlinkLoop) {
+  Folder folder("symlink");
+  const auto a = folder.write("sub/a.csv", "x\n1\n");
+  std::error_code error;
+  std::filesystem::create_directory_symlink(folder.path(), folder.path("sub/loop"), error);
+  if (error)
+    GTEST_SKIP() << "symbolic links cannot be created: " << error.message();
+  EXPECT_EQ(names_of(enumerate_files({folder.path("**/*.csv")})), std::vector<std::string>({a}));
+  EXPECT_EQ(names_of(enumerate_files({folder.path()})), std::vector<std::string>({a}));
 }
 
 TEST(ReadFiles, Errors) {
@@ -216,6 +229,14 @@ TEST(ReadFiles, Zip) {
   options.include.clear();
   options.exclude = {"inner.zip"};
   EXPECT_EQ(column_strings(read_files({zip}, options), "name"), std::vector<std::string>({"B"}));
+
+  // miniz truncates the names stored in mz_zip_archive_file_stat to 512 bytes.
+  const std::string long_name = std::string(600, 'n') + ".csv";
+  const auto long_zip = folder.write("long.zip", make_zip({{long_name, "name\nL\n"}}));
+  const auto long_sources = enumerate_files({long_zip});
+  ASSERT_EQ(long_sources.size(), 1u);
+  EXPECT_EQ(long_sources[0].entry(), long_name);
+  EXPECT_EQ(column_strings(read_files({long_zip}), "name"), std::vector<std::string>({"L"}));
 
   folder.write("bad.zip", "not a zip");
   expect_error([&] { read_files({folder.path("bad.zip")}); }, "bad.zip");

@@ -58,6 +58,11 @@ bool is_excel(std::string_view name) {
   return ext == ".xlsx" || ext == ".xlsm";
 }
 
+bool is_sqlite(std::string_view name) {
+  const std::string ext = lower_extension(name);
+  return ext == ".db" || ext == ".sqlite" || ext == ".sqlite3";
+}
+
 bool is_known(std::string_view name) {
   const std::string ext = lower_extension(name);
   return ext == ".csv" || ext == ".xlsx" || ext == ".xlsm" || ext == ".parquet" || ext == ".db" ||
@@ -212,7 +217,11 @@ public:
         fail_zip(name_, "entry " + std::to_string(i) + " is invalid.");
       if (stat.m_is_directory)
         continue;
-      const std::string entry = stat.m_filename;
+      // stat.m_filename is truncated to 512 bytes.
+      std::string entry(mz_zip_reader_get_filename(&zip_, i, nullptr, 0), '\0');
+      entry.resize(
+          mz_zip_reader_get_filename(&zip_, i, entry.data(), static_cast<mz_uint>(entry.size())) -
+          1);
       const std::string_view base = base_name(entry);
       // Metadata added by macOS.
       if (entry.starts_with("__MACOSX/") || base.starts_with("._"))
@@ -295,8 +304,23 @@ public:
     std::vector<FileSource> res;
     std::unordered_set<std::string> seen;
     for (auto &source : sources_) {
-      if (seen.insert(source.name()).second)
+      if (seen.insert(identity(source)).second)
         res.push_back(std::move(source));
+    }
+    return res;
+  }
+
+  /// Canonical path of the file followed by the entries, separated by a character
+  /// which cannot appear in a path.
+  static std::string identity(const FileSource &source) {
+    std::error_code error;
+    fs::path path = fs::weakly_canonical(to_path(source.path), error);
+    if (error)
+      path = fs::absolute(to_path(source.path), error).lexically_normal();
+    std::string res = generic_utf8(path);
+    for (const auto &entry : source.entries) {
+      res += '\0';
+      res += entry;
     }
     return res;
   }
@@ -418,7 +442,8 @@ private:
            !error && it != fs::directory_iterator(); it.increment(error)) {
         const std::string name = to_utf8(it->path().filename());
         std::error_code status;
-        if (!name.starts_with(".") && it->is_directory(status))
+        // Symbolic links may create loops, they are not followed like in add_directory.
+        if (!name.starts_with(".") && !it->is_symlink(status) && it->is_directory(status))
           walk(child(directory, relative, it->path()), false, parts, index, found);
       }
       return;
@@ -504,7 +529,7 @@ Table read_content(std::string_view content, const std::string &name, const Read
   if (is_excel(name))
     return read_excel_bytes(content, sheet);
   const std::string ext = lower_extension(name);
-  if (ext == ".db" || ext == ".sqlite" || ext == ".sqlite3" || ext == ".parquet")
+  if (is_sqlite(name) || ext == ".parquet")
     return read_table_bytes(content, name);
   return read_csv_string(std::string(content), options.csv);
 }
@@ -547,7 +572,9 @@ std::vector<Table> read_tables(const std::vector<std::string> &paths, const Read
     progress.entry = source.entry();
     progress.sheet.clear();
     try {
-      const std::string content = loader.load(source);
+      // A database on disk is opened by SQLite to see the transactions in its WAL file.
+      const bool database = source.entries.empty() && is_sqlite(name);
+      const std::string content = database ? std::string() : loader.load(source);
       std::vector<std::string> sheets{""};
       if (is_excel(name)) {
         const std::vector<std::string> names = excel_sheets_bytes(content);
@@ -557,7 +584,8 @@ std::vector<Table> read_tables(const std::vector<std::string> &paths, const Read
           sheets[0] = options.sheet.empty() && !names.empty() ? names[0] : options.sheet;
       }
       for (size_t i = 0; i < sheets.size(); ++i) {
-        tables.push_back(read_content(content, name, options, sheets[i]));
+        tables.push_back(database ? read_sqlite(source.path)
+                                  : read_content(content, name, options, sheets[i]));
         add_provenance(&tables.back(), options, source, sheets[i]);
         progress.sheet = sheets[i];
         if (i + 1 < sheets.size())

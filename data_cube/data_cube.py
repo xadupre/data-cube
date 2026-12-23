@@ -22,7 +22,7 @@ from ._convert import (
 from ._helper import string_sig
 from ._log_helper import align_dataframe_with
 from .cube_py import _cubepy
-from .cube_py._cubepy import Table, read_files
+from .cube_py._cubepy import Table, read_tables
 
 if TYPE_CHECKING:
     from ._viewer import CubeViewer
@@ -289,7 +289,7 @@ class DataCube:
         if isinstance(data, (str, os.PathLike)):
             data = [data]
         if isinstance(data, (list, tuple)) and data:
-            # Consecutive files are read and concatenated by one call to read_files.
+            # Every file stays a separate table so that fill_missing applies to each of them.
             tables: List[Table] = []
             paths: List[Any] = []
             for item in data:
@@ -297,7 +297,7 @@ class DataCube:
                     paths.append(item)
                     continue
                 if paths:
-                    tables.append(self._read_files(paths, verbose))
+                    tables.extend(self._read_files(paths, verbose))
                     paths = []
                 if isinstance(item, Table):
                     tables.append(item)
@@ -306,15 +306,15 @@ class DataCube:
                 else:
                     raise NotImplementedError(f"Unexpected type {type(item)} in data.")
             if paths:
-                tables.append(self._read_files(paths, verbose))
+                tables.extend(self._read_files(paths, verbose))
             return tables
         raise NotImplementedError(f"Not implemented with the provided data (type={type(data)})")
 
     @staticmethod
-    def _read_files(paths: List[Any], verbose: int) -> Table:
+    def _read_files(paths: List[Any], verbose: int) -> List[Table]:
         if verbose:
             print(f"[DataCube.load] load from files {paths!r}")
-        return read_files(paths, source_column="RAWFILENAME")
+        return read_tables(paths, source_column="RAWFILENAME")
 
     @classmethod
     def from_files(
@@ -333,7 +333,7 @@ class DataCube:
         **read_options: Any,
     ) -> "DataCube":
         """
-        Reads files of different formats with :func:`data_cube.read_files`
+        Reads files of different formats with :func:`data_cube.read_tables`
         and creates a cube, :meth:`load` must still be called.
 
         :param paths: a path or a list of files, directories, glob patterns or zip archives,
@@ -348,8 +348,8 @@ class DataCube:
         :param keep_last_date: see :class:`DataCube`
         :param source_column: column receiving the name of the file every row comes from
         :param progress: called with a :class:`data_cube.ReadProgress`
-            after every file and every column, see :func:`data_cube.read_files`
-        :param read_options: other options of :func:`data_cube.read_files`
+            after every file, see :func:`data_cube.read_tables`
+        :param read_options: other options of :func:`data_cube.read_tables`
             (sheet, all_sheets, include, exclude, separator, encoding, ...)
         :return: the cube
 
@@ -372,9 +372,12 @@ class DataCube:
                     progress=progress,
                 ).load()
         """
-        table = read_files(paths, source_column=source_column, progress=progress, **read_options)
+        # Every file stays a separate table so that fill_missing applies to each of them.
+        tables = read_tables(
+            paths, source_column=source_column, progress=progress, **read_options
+        )
         return cls(
-            table,
+            tables,
             time=time,
             keys=keys,
             values=values,
