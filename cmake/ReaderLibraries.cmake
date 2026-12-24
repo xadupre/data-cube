@@ -12,7 +12,7 @@ include(FetchContent)
 # the build files of the libraries are not used.
 set(_data_cube_libraries)
 
-if(DATA_CUBE_WITH_EXCEL OR DATA_CUBE_WITH_PARQUET)
+if(DATA_CUBE_WITH_EXCEL OR DATA_CUBE_WITH_PARQUET OR DATA_CUBE_WITH_ZIP)
   FetchContent_Declare(
       miniz
       URL https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip

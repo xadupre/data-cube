@@ -652,10 +652,15 @@ Table to_table(std::vector<Cell> cells) {
   return table;
 }
 
-} // namespace
+/// Worksheets and settings of a workbook.
+struct Book {
+  std::map<std::string, Relationship> relationships;
+  /// Name and part of every worksheet, in order.
+  std::vector<std::pair<std::string, std::string>> sheets;
+  bool date1904 = false;
+};
 
-Table read_excel_bytes(std::string_view content, const std::string &sheet) {
-  Archive archive(content);
+Book read_book(Archive &archive) {
   std::string book_path = "xl/workbook.xml";
   for (const auto &item : read_relationships(archive, "")) {
     if (item.second.type == "officeDocument")
@@ -666,34 +671,53 @@ Table read_excel_bytes(std::string_view content, const std::string &sheet) {
   const auto book_doc = archive.read(book_path);
   if (!book_doc)
     fail("the archive does not contain a workbook.");
-  const auto relationships = read_relationships(archive, book_path);
-
-  Workbook book;
-  std::string sheet_path, sheet_names;
-  bool found = false;
+  Book res;
+  res.relationships = read_relationships(archive, book_path);
   XmlReader xml(*book_doc);
   for (Event e = xml.next(); e != Event::Eof; e = xml.next()) {
     if (e != Event::Start)
       continue;
     if (xml.name() == "workbookPr") {
       const std::string value = xml.attribute("date1904").value_or("0");
-      book.date1904 = value == "1" || value == "true";
+      res.date1904 = value == "1" || value == "true";
     } else if (xml.name() == "sheet") {
-      const std::string name = xml.attribute("name").value_or("");
-      const auto it = relationships.find(xml.attribute("id").value_or(""));
+      const auto it = res.relationships.find(xml.attribute("id").value_or(""));
       // Sheets may also be charts.
-      if (it == relationships.end() || it->second.type != "worksheet")
+      if (it == res.relationships.end() || it->second.type != "worksheet")
         continue;
-      if (!found && (sheet.empty() || sheet == name)) {
-        found = true;
-        sheet_path = it->second.target;
-      }
-      sheet_names += (sheet_names.empty() ? "'" : ", '") + name + "'";
+      res.sheets.emplace_back(xml.attribute("name").value_or(""), it->second.target);
     }
   }
-  if (!found)
+  return res;
+}
+
+} // namespace
+
+std::vector<std::string> excel_sheets_bytes(std::string_view content) {
+  Archive archive(content);
+  std::vector<std::string> names;
+  for (auto &item : read_book(archive).sheets)
+    names.push_back(std::move(item.first));
+  return names;
+}
+
+Table read_excel_bytes(std::string_view content, const std::string &sheet) {
+  Archive archive(content);
+  const Book parts = read_book(archive);
+  const auto &relationships = parts.relationships;
+  Workbook book;
+  book.date1904 = parts.date1904;
+  const auto found = std::find_if(parts.sheets.begin(), parts.sheets.end(), [&](const auto &item) {
+    return sheet.empty() || sheet == item.first;
+  });
+  if (found == parts.sheets.end()) {
+    std::string sheet_names;
+    for (const auto &item : parts.sheets)
+      sheet_names += (sheet_names.empty() ? "'" : ", '") + item.first + "'";
     fail(sheet_names.empty() ? "the workbook has no sheet."
                              : "there is no sheet '" + sheet + "' among " + sheet_names + ".");
+  }
+  const std::string &sheet_path = found->second;
   for (const auto &item : relationships) {
     const auto &[type, target] = item.second;
     if (type != "sharedStrings" && type != "styles")
@@ -721,6 +745,11 @@ Table read_excel_bytes(std::string_view, const std::string &) {
                               "see option DATA_CUBE_WITH_EXCEL.");
 }
 
+std::vector<std::string> excel_sheets_bytes(std::string_view) {
+  throw std::invalid_argument("data-cube was built without the Excel reader, "
+                              "see option DATA_CUBE_WITH_EXCEL.");
+}
+
 } // namespace data_cube
 
 #endif
@@ -729,6 +758,10 @@ namespace data_cube {
 
 Table read_excel(const std::string &path, const std::string &sheet) {
   return read_excel_bytes(detail::read_file(path), sheet);
+}
+
+std::vector<std::string> excel_sheets(const std::string &path) {
+  return excel_sheets_bytes(detail::read_file(path));
 }
 
 } // namespace data_cube

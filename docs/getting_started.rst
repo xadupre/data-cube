@@ -114,6 +114,51 @@ archive of them. All readers are implemented in C++.
 
     cube = DataCube(["logs/*.parquet", "logs.zip"], keys=["model_.*"], values=["time_.*"])
 
+Several files can be read at once, mixing formats, directories, glob patterns
+(``**`` matches any number of directories) and zip archives, nested ones included.
+Columns are aligned by name, a missing column is filled with missing values and types
+are converted into a common one. :func:`data_cube.read_files` returns one table,
+:func:`data_cube.read_tables` one table per file or per sheet,
+:func:`data_cube.enumerate_files` the files which would be read.
+Inside directories and archives, only known extensions are read unless ``include``
+is given. Optional columns record where every row comes from.
+
+.. code-block:: python
+
+    from data_cube import read_files
+
+    table = read_files(
+        ["logs/**/*.csv", "runs.zip", "summary.xlsx"],
+        all_sheets=True,
+        exclude=["*_old.*"],
+        source_column="source",
+        sheet_column="sheet",
+    )
+
+A callback receives a :class:`data_cube.ReadProgress` every time a file is found
+(``ReadStep.Enumerate``), read (``ReadStep.Read``, with ``index``, ``total``,
+``bytes`` and ``total_bytes``) and every time a column is concatenated
+(``ReadStep.Concat``). Returning ``False`` cancels the operation and raises
+:class:`data_cube.ReadCancelled`. It can drive a progress bar:
+
+.. code-block:: python
+
+    from tqdm import tqdm
+    from data_cube import DataCube, ReadStep
+
+    with tqdm(unit="B", unit_scale=True) as bar:
+
+        def progress(p):
+            if p.step == ReadStep.Read:
+                bar.total = p.total_bytes
+                bar.n = p.bytes
+                bar.set_postfix_str(p.entry or p.path)
+                bar.refresh()
+
+        cube = DataCube.from_files(
+            ["logs/*.csv", "runs.zip"], keys=["model_.*"], values=["time_.*"], progress=progress
+        ).load()
+
 The readers are also available as functions returning a table:
 
 .. code-block:: python

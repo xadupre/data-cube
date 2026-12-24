@@ -5,6 +5,7 @@ inputs and outputs are :class:`pandas.DataFrame`.
 
 import enum
 import io
+import os
 import warnings
 from operator import index
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -19,9 +20,9 @@ from ._convert import (
     to_value,
 )
 from ._helper import string_sig
-from ._log_helper import align_dataframe_with, enumerate_csv_files, open_table
+from ._log_helper import align_dataframe_with
 from .cube_py import _cubepy
-from .cube_py._cubepy import Table
+from .cube_py._cubepy import Table, read_tables
 
 if TYPE_CHECKING:
     from ._viewer import CubeViewer
@@ -221,9 +222,10 @@ class DataCube:
     by using formulas. The computation happens in C++
     (see :class:`data_cube.cube_py._cubepy.DataCube`).
 
-    :param data: the raw data, a :class:`pandas.DataFrame`, a list of dictionaries,
-        a list of dataframes, a filename, a list of filenames or patterns
-        (csv, xlsx, parquet, db, sqlite or zip files)
+    :param data: the raw data, a :class:`pandas.DataFrame`, a :class:`Table`, a list of
+        dictionaries, a list of dataframes or tables, a filename, a list of filenames,
+        directories or patterns (csv, xlsx, parquet, db, sqlite or zip files, mixed),
+        see :func:`data_cube.read_files` and :meth:`from_files`
     :param time: the time column
     :param keys: the keys, can include regular expressions
     :param values: the values, can include regular expressions
@@ -284,19 +286,107 @@ class DataCube:
             if verbose:
                 print(f"[DataCube.load] load from list of dicts, n={len(data)}")
             return [records_to_table(data)]
-        if isinstance(data, list) and data and all(isinstance(r, Table) for r in data):
-            return list(data)
-        if isinstance(data, list) and data and all(isinstance(r, pandas.DataFrame) for r in data):
-            if verbose:
-                print(f"[DataCube.load] load from list of DataFrame, n={len(data)}")
-            return [dataframe_to_table(r) for r in data]
-        if isinstance(data, (list, str, tuple)):
-            if verbose:
-                print("[DataCube.load] load from list of files")
-            tables = [open_table(item) for item in enumerate_csv_files(data, verbose=verbose)]
-            assert tables, f"No file was found in {data!r}"
+        if isinstance(data, (str, os.PathLike)):
+            data = [data]
+        if isinstance(data, (list, tuple)) and data:
+            # Every file stays a separate table so that fill_missing applies to each of them.
+            tables: List[Table] = []
+            paths: List[Any] = []
+            for item in data:
+                if isinstance(item, (str, os.PathLike)):
+                    paths.append(item)
+                    continue
+                if paths:
+                    tables.extend(self._read_files(paths, verbose))
+                    paths = []
+                if isinstance(item, Table):
+                    tables.append(item)
+                elif isinstance(item, pandas.DataFrame):
+                    tables.append(dataframe_to_table(item))
+                else:
+                    raise NotImplementedError(f"Unexpected type {type(item)} in data.")
+            if paths:
+                tables.extend(self._read_files(paths, verbose))
             return tables
         raise NotImplementedError(f"Not implemented with the provided data (type={type(data)})")
+
+    @staticmethod
+    def _read_files(paths: List[Any], verbose: int) -> List[Table]:
+        if verbose:
+            print(f"[DataCube.load] load from files {paths!r}")
+        return read_tables(paths, source_column="RAWFILENAME")
+
+    @classmethod
+    def from_files(
+        cls,
+        paths: Any,
+        time: str = "date",
+        keys: Sequence[str] = ("version_.*", "model_.*"),
+        values: Sequence[str] = ("time_.*", "disc_.*"),
+        ignored: Sequence[str] = (),
+        recent: bool = False,
+        formulas: Optional[Dict[str, Callable[[pandas.DataFrame], Any]]] = None,
+        fill_missing: Optional[Sequence[Tuple[str, Any]]] = None,
+        keep_last_date: bool = False,
+        source_column: str = "RAWFILENAME",
+        progress: Optional[Callable[[Any], Any]] = None,
+        **read_options: Any,
+    ) -> "DataCube":
+        """
+        Reads files of different formats with :func:`data_cube.read_tables`
+        and creates a cube, :meth:`load` must still be called.
+
+        :param paths: a path or a list of files, directories, glob patterns or zip archives,
+            the formats can be mixed (csv, xlsx, parquet, sqlite, zip)
+        :param time: see :class:`DataCube`
+        :param keys: see :class:`DataCube`
+        :param values: see :class:`DataCube`
+        :param ignored: see :class:`DataCube`
+        :param recent: see :class:`DataCube`
+        :param formulas: see :class:`DataCube`
+        :param fill_missing: see :class:`DataCube`
+        :param keep_last_date: see :class:`DataCube`
+        :param source_column: column receiving the name of the file every row comes from
+        :param progress: called with a :class:`data_cube.ReadProgress`
+            after every file, see :func:`data_cube.read_tables`
+        :param read_options: other options of :func:`data_cube.read_tables`
+            (sheet, all_sheets, include, exclude, separator, encoding, ...)
+        :return: the cube
+
+        .. code-block:: python
+
+            from tqdm import tqdm
+
+            with tqdm() as bar:
+
+                def progress(p):
+                    bar.total = p.total_bytes or None
+                    bar.set_description(f"{p.step.name} {p.path}")
+                    bar.n = p.bytes
+                    bar.refresh()
+
+                cube = DataCube.from_files(
+                    ["logs/*.csv", "runs.zip", "summary.xlsx"],
+                    keys=["model_.*"],
+                    values=["time_.*"],
+                    progress=progress,
+                ).load()
+        """
+        # Every file stays a separate table so that fill_missing applies to each of them.
+        tables = read_tables(
+            paths, source_column=source_column, progress=progress, **read_options
+        )
+        return cls(
+            tables,
+            time=time,
+            keys=keys,
+            values=values,
+            ignored=ignored,
+            recent=recent,
+            formulas=formulas,
+            fill_missing=fill_missing,
+            keep_last_date=keep_last_date,
+        )
 
     def _cpp_formulas(self) -> List[Tuple[str, Callable[[Table], Any]]]:
         if not self._formulas:

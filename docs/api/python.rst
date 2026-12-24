@@ -32,11 +32,8 @@ Conversions
 Files
 +++++
 
-.. autofunction:: data_cube._log_helper.enumerate_csv_files
-
-.. autofunction:: data_cube._log_helper.open_table
-
-.. autofunction:: data_cube._log_helper.open_dataframe
+Files are listed and read by :func:`data_cube.read_files`, :func:`data_cube.read_tables`
+and :func:`data_cube.enumerate_files`, see the C++ extension below.
 
 .. autofunction:: data_cube._log_helper.filter_data
 

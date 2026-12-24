@@ -11,7 +11,7 @@ The repository follows the same organisation as
             value.h        scalars (Value), column types, timestamps
             column_block.h typed column-major blocks with missing values
             table.h        named columns, CSV reader, group by
-            readers.h      Excel, SQLite and Parquet readers
+            readers.h      Excel, SQLite, Parquet readers, multi-file reader
             frame.h        result of a view, multi-level indices on both axes
             data_cube.h    DataCube, ViewDef
             stats.h        breaking_last_point, mann_kendall

@@ -9,20 +9,28 @@ import numpy as np
 import pandas
 import ml_dtypes
 from data_cube.ext_test_case import ExtTestCase, hide_stdout, skipif_ci_windows
-from data_cube._log_helper import enumerate_csv_files, open_dataframe, open_table, filter_data
+from data_cube._log_helper import filter_data
 from data_cube import DataCube, CubePlot, CubeViewDef, breaking_last_point, mann_kendall
 from data_cube import (
     ColumnBlock,
     ColumnType,
     Duration,
+    FileSource,
+    ReadCancelled,
+    ReadStep,
     Table,
     Timestamp,
     column_to_numpy,
+    concat_tables,
+    enumerate_files,
+    excel_sheets,
     read_csv,
     read_excel,
+    read_files,
     read_parquet,
     read_parquet_bytes,
     read_sqlite,
+    read_tables,
     table_to_dataframe,
     to_column,
 )
@@ -644,25 +652,28 @@ class TestDataCube(ExtTestCase):
         self.clean_dump()
 
     @hide_stdout()
-    def test_enumerate_csv_files(self):
+    def test_enumerate_files(self):
         df = self.df1()
-        filename = self.get_dump_file("test_enumerate_csv_files.csv")
+        filename = self.get_dump_file("test_enumerate_files.csv")
         df.to_csv(filename, index=False)
-        zip_file = self.get_dump_file("test_enumerate_csv_files.zip")
+        zip_file = self.get_dump_file("test_enumerate_files.zip")
         with zipfile.ZipFile(zip_file, "w", zipfile.ZIP_DEFLATED) as zipf:
-            zipf.write(filename)
+            zipf.write(filename, os.path.basename(filename))
 
         dirname = os.path.dirname(filename)
         data = [os.path.join(dirname, "*.csv"), os.path.join(dirname, "*.zip")]
-        dfs = list(enumerate_csv_files(data, verbose=1))
-        self.assertNotEmpty(dfs)
-        for df in dfs:
-            open_dataframe(df)
+        sources = enumerate_files(data)
+        self.assertNotEmpty(sources)
+        self.assertIsInstance(sources[0], FileSource)
+        # Files found by a pattern use / as a separator.
+        self.assertIn(
+            f"{zip_file}/{os.path.basename(filename)}".replace("\\", "/"),
+            [s.name for s in sources],
+        )
 
         cube = DataCube(data, recent=True)
         cube.load(verbose=1)
         self.assertEqual((3, 11), cube.shape)
-        self.assertIn("RAWFILENAME", cube.data.columns)
         self.clean_dump()
 
     def readable_files(self, prefix):
@@ -707,16 +718,18 @@ class TestDataCube(ExtTestCase):
                 zipf.write(name, os.path.basename(name))
         # The csv reader does not infer dates.
         for ext, name in names.items():
-            for data in [name, (os.path.basename(name), "", os.path.basename(name), zip_file)]:
+            for data, include in [(name, []), (zip_file, [os.path.basename(name)])]:
                 with self.subTest(ext=ext, data=data):
-                    got = table_to_dataframe(open_table(data)).drop(columns="RAWFILENAME")
+                    table = read_files(data, include=include, source_column="RAWFILENAME")
+                    got = table_to_dataframe(table).drop(columns="RAWFILENAME")
                     got["date"] = pandas.to_datetime(got["date"]).astype("datetime64[ns]")
                     pandas.testing.assert_frame_equal(
                         df.astype({"date": "datetime64[ns]"}), got, check_dtype=False
                     )
-        self.assertEqual(5, len(list(enumerate_csv_files([names["db"], zip_file]))))
+        self.assertEqual(5, len(enumerate_files([names["db"], zip_file])))
         for data in [names["xlsx"], names["sqlite"]]:
-            self.assertEqual((3, 5), open_dataframe(data).shape)
+            table = read_files(data, source_column="RAWFILENAME")
+            self.assertEqual((3, 5), table_to_dataframe(table).shape)
             cube = DataCube([data], keys=["model_name"], values=["time_.*", "n_.*"]).load()
             self.assertEqual(
                 [0.5, 0.75], cube.data.query("model_name == 'A'")["time_run"].tolist()
@@ -731,7 +744,7 @@ class TestDataCube(ExtTestCase):
         if not os.path.exists(data):
             raise unittest.SkipTest("the data files are not available")
         name = os.path.join(data, "pyarrow_reference.parquet")
-        df = table_to_dataframe(open_table(name))
+        df = table_to_dataframe(read_files(name, source_column="RAWFILENAME"))
         self.assertEqual(
             ["id", "score", "name", "date", "elapsed", "RAWFILENAME"], df.columns.tolist()
         )
@@ -745,6 +758,177 @@ class TestDataCube(ExtTestCase):
         self.assertRaise(
             lambda: read_parquet(os.path.join(data, "pyarrow_brotli.parquet")), ValueError
         )
+
+    def mixed_files(self, prefix):
+        """A csv file, a workbook with two sheets, a zip archive with a csv file,
+        a nested archive and a text file."""
+        names = {ext: self.get_dump_file(f"{prefix}.{ext}") for ext in ["csv", "xlsx", "zip"]}
+        pandas.DataFrame(
+            {"date": ["2025-01-01", "2025-01-01"], "model_name": ["A", "B"], "time_run": [1, 2]}
+        ).to_csv(names["csv"], index=False)
+        with pandas.ExcelWriter(names["xlsx"]) as writer:
+            pandas.DataFrame(
+                {"date": ["2025-01-01"], "model_name": ["C"], "time_run": [3.5]}
+            ).to_excel(writer, sheet_name="first", index=False)
+            pandas.DataFrame(
+                {"date": ["2025-01-01"], "model_name": ["D"], "time_other": [4]}
+            ).to_excel(writer, sheet_name="second", index=False)
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w") as zipf:
+            zipf.writestr("deep/e.csv", "date,model_name,time_run\n2025-01-01,E,5\n")
+        with zipfile.ZipFile(names["zip"], "w", zipfile.ZIP_DEFLATED) as zipf:
+            zipf.writestr("sub/f.csv", "date,model_name,time_run\n2025-01-01,F,6\n")
+            zipf.writestr("inner.zip", inner.getvalue())
+            zipf.writestr("README.txt", "not read")
+        return names
+
+    def test_read_files_mixed(self):
+        import pathlib
+
+        names = self.mixed_files("test_read_files_mixed")
+        paths = [pathlib.Path(names["csv"]), names["xlsx"], names["zip"]]
+        self.assertEqual(["first", "second"], excel_sheets(names["xlsx"]))
+        self.assertEqual(
+            [
+                names["csv"],
+                names["xlsx"],
+                f"{names['zip']}/sub/f.csv",
+                f"{names['zip']}/inner.zip/deep/e.csv",
+            ],
+            [s.name for s in enumerate_files(paths)],
+        )
+        self.assertEqual(4, len(read_tables(paths)))
+        self.assertEqual(5, len(read_tables(paths, all_sheets=True)))
+        table = read_files(
+            paths,
+            all_sheets=True,
+            source_column="src",
+            file_column="file",
+            entry_column="entry",
+            sheet_column="sheet",
+        )
+        df = table_to_dataframe(table)
+        self.assertEqual(
+            ["date", "model_name", "time_run", "src", "file", "entry", "sheet", "time_other"],
+            df.columns.tolist(),
+        )
+        self.assertEqual(["A", "B", "C", "D", "F", "E"], df["model_name"].tolist())
+        # Integers and floats are converted into a common type.
+        self.assertEqual("float64", str(df["time_run"].dtype))
+        self.assertEqual([1, 2, 3.5, -1, 6, 5], df["time_run"].fillna(-1).tolist())
+        self.assertEqual(["", "", "first", "second", "", ""], df["sheet"].fillna("").tolist())
+        self.assertEqual("inner.zip/deep/e.csv", df["entry"].tolist()[-1])
+        self.assertEqual(names["zip"], df["file"].tolist()[-1])
+        self.assertEqual(
+            ["F", "E"],
+            table_to_dataframe(read_files(names["zip"], exclude=["README*"]))[
+                "model_name"
+            ].tolist(),
+        )
+        self.assertEqual(
+            ["E"],
+            table_to_dataframe(read_files(names["zip"], include=["e.csv"]))[
+                "model_name"
+            ].tolist(),
+        )
+        self.assertRaise(lambda: read_files(names["zip"], include=["*.none"]), ValueError)
+        self.assertRaise(lambda: read_files(names["csv"] + ".none"), ValueError)
+        self.assertRaise(lambda: read_files(self.get_dump_file("*.none")), ValueError)
+        cube = DataCube.from_files(paths, keys=["model_name"], values=["time_run"]).load()
+        self.assertEqual(5, cube.shape[0])
+        self.clean_dump()
+
+    def test_read_files_sqlite_wal(self):
+        name = self.get_dump_file("test_read_files_sqlite_wal.db")
+        if os.path.exists(name):
+            os.remove(name)
+        con = sqlite3.connect(name)
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("PRAGMA wal_autocheckpoint=0")
+            con.execute("CREATE TABLE logs (x INTEGER)")
+            con.execute("INSERT INTO logs VALUES (1)")
+            con.commit()
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            con.execute("INSERT INTO logs VALUES (2)")
+            con.commit()
+            # The second row is only in the WAL file.
+            self.assertEqual([1, 2], table_to_dataframe(read_files(name))["x"].tolist())
+        finally:
+            con.close()
+        self.clean_dump()
+
+    def test_from_files_fill_missing(self):
+        a = self.get_dump_file("test_from_files_fill_missing_a.csv")
+        b = self.get_dump_file("test_from_files_fill_missing_b.csv")
+        with open(a, "w") as f:
+            f.write("date,model_name,time_run,version\n2025-01-01,A,1,v1\n")
+        with open(b, "w") as f:
+            f.write("date,model_name,time_run\n2025-01-02,B,2\n")
+        for cube in [
+            DataCube.from_files(
+                [a, b],
+                keys=["model_name", "version"],
+                values=["time_run"],
+                fill_missing=[("version", "v0")],
+            ),
+            DataCube(
+                [a, b],
+                keys=["model_name", "version"],
+                values=["time_run"],
+                fill_missing=[("version", "v0")],
+            ),
+        ]:
+            data = cube.load().data.sort_values("model_name")
+            self.assertEqual(["v1", "v0"], data["version"].tolist())
+        self.clean_dump()
+
+    def test_read_files_progress(self):
+        names = self.mixed_files("test_read_files_progress")
+        paths = [names["csv"], names["xlsx"], names["zip"]]
+        events = []
+        table = read_files(paths, progress=lambda p: events.append((p.step, p.index, p)))
+        steps = [e[0] for e in events]
+        self.assertEqual([ReadStep.Enumerate] * 5 + [ReadStep.Read] * 4, steps[:9])
+        self.assertEqual([ReadStep.Concat] * table.num_columns, steps[9:])
+        # inner.zip is notified before it is opened, index is unchanged.
+        enums = [e[2] for e in events if e[0] == ReadStep.Enumerate]
+        self.assertEqual([1, 2, 3, 3, 4], [p.index for p in enums])
+        self.assertEqual("inner.zip", enums[3].entry)
+        reads = [e[2] for e in events if e[0] == ReadStep.Read]
+        self.assertEqual([1, 2, 3, 4], [p.index for p in reads])
+        self.assertEqual({4}, {p.total for p in reads})
+        self.assertEqual(reads[-1].total_bytes, reads[-1].bytes)
+        self.assertEqual("first", reads[1].sheet)
+        self.assertEqual("inner.zip/deep/e.csv", reads[-1].entry)
+        self.assertIn("ReadProgress(step=Read", repr(reads[0]))
+        concats = [e[1] for e in events if e[0] == ReadStep.Concat]
+        self.assertEqual(list(range(1, table.num_columns + 1)), concats)
+
+        calls = []
+
+        def cancel(p):
+            calls.append(p.step)
+            return p.step != ReadStep.Read
+
+        self.assertRaise(lambda: read_files(paths, progress=cancel), ReadCancelled)
+        self.assertEqual(ReadStep.Read, calls[-1])
+        self.assertEqual(1, calls.count(ReadStep.Read))
+
+        def error(p):
+            raise ZeroDivisionError("stop")
+
+        self.assertRaise(lambda: read_files(paths, progress=error), ZeroDivisionError)
+        self.assertRaise(
+            lambda: concat_tables(read_tables(paths), progress=lambda p: False), ReadCancelled
+        )
+        events = []
+        cube = DataCube.from_files(
+            paths, keys=["model_name"], values=["time_run"], progress=events.append
+        )
+        self.assertEqual(5, cube.load().shape[0])
+        self.assertEqual(4, sum(p.step == ReadStep.Read for p in events))
+        self.clean_dump()
 
     def test_readers_arguments(self):
         _, names = self.readable_files("test_readers_arguments")

@@ -110,6 +110,8 @@ public:
   ColumnBlock cast(ColumnType type) const;
   /// Returns the type able to store both types.
   static ColumnType common_type(ColumnType a, ColumnType b);
+  /// Returns the type used to concatenate columns, stringifying incompatible types.
+  static ColumnType concat_type(ColumnType a, ColumnType b);
   /// Returns the type needed to store a value.
   static ColumnType type_of(const Value &value);
 
